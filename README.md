@@ -11,6 +11,19 @@ Runs as a single Docker container with a SQLite database — no cloud, no extern
 - **Security** – optional password, optional authenticator-app 2FA (TOTP), and optional “skip sign-in on my home network”
 - Light & dark themes, works on phones
 
+## Ask AI
+
+**Copy for AI (free, no setup):** on the *Ask AI* page, pick a period and press **Copy for AI**.
+That copies your data as JSON, with instructions included. Paste it into ChatGPT, Claude, Gemini or any chatbot and it replies with an overview, then you can ask follow-up questions.
+*All years* gives a summary without individual transactions. If a paste is too long, use **Download .json** and attach the file instead.
+
+**Built-in chat (optional):** ask questions inside the app. Set it up in **Settings → Ask AI**:
+- **Ollama:** free, and runs on your own server. Uncomment the `ollama` service in `docker-compose.yml` and redeploy.
+  Then choose *Ollama*, keep `http://ollama:11434`, type a model such as `llama3.2:3b` (small/CPU) or `qwen2.5:7b` (better, slower), and press **Download model**.
+- **OpenAI-compatible API:** OpenAI, OpenRouter, Groq, Mistral and similar. Paste the base URL and key, press **Test** to list the models, then pick one.
+
+The built-in chat sends a compact summary (balances, monthly and category totals, recurring bills, the last 60 days of transactions). *See exactly what gets sent* in Settings shows it.
+
 ## Install with Dockhand
 
 1. In Dockhand, create a new stack from this Git repository (`https://github.com/flesheatingbug/accounts`, branch `main`).

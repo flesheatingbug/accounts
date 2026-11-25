@@ -11,11 +11,11 @@ import time
 from collections import defaultdict
 from functools import wraps
 
-from flask import (Flask, abort, jsonify, redirect, request, send_file,
-                   send_from_directory, session)
+from flask import (Flask, Response, abort, jsonify, redirect, request, send_file,
+                   send_from_directory, session, stream_with_context)
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from . import db, importer, totp
+from . import ai, db, importer, totp
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 DEFAULT_LAN = "192.168.0.0/16, 10.0.0.0/8, 127.0.0.1/32"
@@ -891,6 +891,71 @@ def export_csv():
 def backup():
     path = _backup_file("manual")
     return send_file(path, as_attachment=True, download_name=os.path.basename(path))
+
+
+# ---------------------------------------------------------------- Ask (AI)
+@app.get("/api/ai/config")
+@require_auth
+def ai_config_get():
+    return jsonify(ai.config())
+
+
+@app.post("/api/ai/config")
+@require_auth
+def ai_config_save():
+    ai.save_config(request.get_json(silent=True) or {})
+    return jsonify(ai.config())
+
+
+@app.get("/api/ai/models")
+@require_auth
+def ai_models():
+    try:
+        return jsonify(models=ai.list_models())
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=ai._error_text(e)), 502
+
+
+@app.post("/api/ai/pull")
+@require_auth
+def ai_pull():
+    name = ((request.get_json(silent=True) or {}).get("model") or "").strip()
+    if not name:
+        abort(400, "Enter a model name")
+    return Response(stream_with_context(ai.pull_model(name)), mimetype="text/plain",
+                    headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"})
+
+
+@app.get("/api/ai/export")
+@require_auth
+def ai_export():
+    data = ai.export_json(con(), os.environ.get("CURRENCY", "EUR"), request.args.get("months", 12),
+                          request.args.get("transactions", "1") != "0")
+    return Response(json.dumps(data, ensure_ascii=False, separators=(",", ":")), mimetype="application/json")
+
+
+@app.get("/api/ai/context")
+@require_auth
+def ai_context():
+    return Response(ai.build_context(con(), os.environ.get("CURRENCY", "EUR")), mimetype="text/plain")
+
+
+@app.post("/api/ask")
+@require_auth
+def ask():
+    data = request.get_json(silent=True) or {}
+    question = (data.get("question") or "").strip()
+    if not question:
+        abort(400, "Ask a question")
+    currency = os.environ.get("CURRENCY", "EUR")
+    context = ai.build_context(con(), currency)
+    messages = [{"role": "system", "content": ai.SYSTEM_PROMPT.format(currency=currency) + "\n\n# The user's data\n" + context}]
+    for h in (data.get("history") or [])[-8:]:
+        if h.get("role") in ("user", "assistant") and h.get("content"):
+            messages.append({"role": h["role"], "content": str(h["content"])[:4000]})
+    messages.append({"role": "user", "content": question[:2000]})
+    return Response(stream_with_context(ai.stream_answer(messages)), mimetype="text/plain",
+                    headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"})
 
 
 @app.get("/healthz")

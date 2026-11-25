@@ -20,6 +20,17 @@ services:
     networks:
       - myown
 
+  # Optional: local AI for the built-in "Ask AI" chat (free, private). Uncomment, deploy, then in
+  # Accounts → Settings → Ask AI choose Ollama, type a model (e.g. llama3.2:3b) and press "Download model".
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   container_name: ollama
+  #   restart: unless-stopped
+  #   volumes:
+  #     - /srv/dev-disk-by-uuid-9903b55c-c775-4bdc-9caf-319cd27eb39a/appdata/ollama:/root/.ollama
+  #   networks:
+  #     - myown
+
 networks:
   myown:
     external: true

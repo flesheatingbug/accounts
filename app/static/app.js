@@ -59,14 +59,15 @@ const I = {
   analysis: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
   recurring: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/></svg>',
   accounts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/></svg>',
+  ask: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>',
   settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
 };
 const NAV = [['overview', 'Overview'], ['transactions', 'Transactions'], ['monthly', 'Monthly'], ['analysis', 'Analysis'],
-  ['recurring', 'Recurring'], ['accounts', 'Accounts'], ['settings', 'Settings']];
+  ['recurring', 'Recurring'], ['ask', 'Ask AI'], ['accounts', 'Accounts'], ['settings', 'Settings']];
 function renderNav(active) {
   const html = NAV.map(([k, n]) => `<a href="#/${k}" class="${k === active ? 'active' : ''}">${I[k]}<span>${n}</span></a>`).join('');
   $('#nav').innerHTML = html;
-  $('#mnav').innerHTML = NAV.filter(([k]) => k !== 'recurring' && k !== 'accounts').map(([k, n]) =>
+  $('#mnav').innerHTML = NAV.filter(([k]) => !['recurring', 'accounts'].includes(k)).map(([k, n]) =>
     `<a href="#/${k}" class="${k === active ? 'active' : ''}">${I[k]}<span>${n}</span></a>`).join('');
 }
 
@@ -309,6 +310,104 @@ VIEWS.recurring = async function () {
   ${stale.length ? `<div class="card mt"><div class="card-head"><h2>Not seen recently</h2><span class="hint">Probably finished or cancelled – not counted above</span></div><div class="scroll"><table class="table"><tbody>${stale.map(row).join('')}</tbody></table></div></div>` : ''}`;
 };
 
+
+/* ---------------------------------------------------------------- ask AI */
+S.chat = [];
+const ASK_RANGES = [['1', 'This month', 1, 1], ['3', 'Last 3 months', 3, 1], ['6', 'Last 6 months', 6, 1], ['12', 'Last 12 months', 12, 1],
+  ['all', 'All years (summary only)', 600, 0]];
+const SUGGESTIONS = ['Where is most of my money going?', 'Why was my most expensive month so high?', 'How could I save €200 a month?',
+  'Which subscriptions or bills could I cut?', 'Am I spending more on food than last year?', 'How am I doing compared with last year?'];
+function mdLite(t) {
+  let h = esc(t);
+  h = h.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+  h = h.replace(/^#{1,4} (.+)$/gm, '<b>$1</b>');
+  h = h.replace(/^\s*[-*] (.+)$/gm, '<li>$1</li>').replace(/(<li>.*<\/li>\n?)+/g, m => `<ul>${m}</ul>`);
+  return h.replace(/\n{2,}/g, '<br><br>').replace(/\n/g, '<br>').replace(/<\/li><br>/g, '</li>').replace(/<ul><br>/g, '<ul>');
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (e) { }
+  const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) { }
+  ta.remove(); return ok;
+}
+VIEWS.ask = async function () {
+  S.redraw = null;
+  const cfg = await api('/api/ai/config');
+  const sel = S.askRange || '3';
+  $('#view').innerHTML = `
+  <div class="page-head"><div><h1>Ask AI</h1><div class="sub">Get ChatGPT, Claude or Gemini to analyse your finances</div></div></div>
+  <div class="card"><div class="card-head"><h2>Copy your data into any chatbot</h2><span class="hint">Free – works with ChatGPT, Claude, Gemini, Copilot…</span></div>
+    <div class="grid g-2">
+      <div class="grid">
+        <label class="field">What to include<select class="input" id="askRange">${ASK_RANGES.map(([k, n]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <div class="row"><button class="btn primary" onclick="copyExport()">Copy for AI</button><button class="btn" onclick="downloadExport()">Download .json</button></div>
+        <div class="small muted" id="exportInfo"></div>
+      </div>
+      <ol class="small muted" style="margin:0;padding-left:18px;line-height:1.8">
+        <li>Choose a period and press <b>Copy for AI</b>.</li>
+        <li>Open <a href="https://chatgpt.com" target="_blank" rel="noopener">ChatGPT</a>, <a href="https://claude.ai" target="_blank" rel="noopener">Claude</a> or <a href="https://gemini.google.com" target="_blank" rel="noopener">Gemini</a> and paste it into a new chat.</li>
+        <li>It replies with an overview – then ask follow-up questions.</li>
+        <li>For “All years”, or if the paste is too long, use <b>Download</b> and attach the file instead.</li>
+      </ol>
+    </div>
+    <p class="small muted" style="margin-bottom:0">This shares your balances and transactions with that company. Nothing is sent until you paste it.</p>
+  </div>
+  <div class="card mt"><div class="card-head"><h2>Built-in chat</h2><span class="hint">${cfg.model ? `${cfg.provider === 'ollama' ? 'Local' : 'API'} · ${esc(cfg.model)}` : 'Optional – needs a local model (Ollama) or an API key'}</span></div>
+    ${cfg.model ? `<div id="chatLog" class="grid" style="gap:12px;margin-bottom:12px"></div>
+      <div class="row" id="chatSuggest" style="margin-bottom:12px">${SUGGESTIONS.map(q => `<button class="chip" style="cursor:pointer" onclick="askQ(this.textContent)">${esc(q)}</button>`).join('')}</div>
+      <form class="row" onsubmit="event.preventDefault();askQ($('#askInput').value)"><input class="input" id="askInput" placeholder="Ask about your spending…" style="flex:1" autocomplete="off"><button class="btn primary" id="askBtn">Ask</button>
+      ${S.chat.length ? '<button type="button" class="btn ghost" onclick="S.chat=[];VIEWS.ask()">Clear</button>' : ''}</form>`
+    : `<p class="muted" style="margin:0">Run a model on your own server with Ollama (free and private), or use an OpenAI-compatible API key. <a href="#/settings">Set it up in Settings</a>.</p>`}
+  </div>`;
+  $('#askRange').addEventListener('change', e => { S.askRange = e.target.value; exportInfo(); });
+  exportInfo();
+  if (cfg.model) renderChat();
+};
+function exportUrl() { const r = ASK_RANGES.find(x => x[0] === (S.askRange || '3')); return `/api/ai/export?months=${r[2]}&transactions=${r[3]}`; }
+async function exportText() {
+  const j = await api(exportUrl());
+  return { json: j, text: `${j.instructions}\n\n\`\`\`json\n${JSON.stringify({ ...j, instructions: undefined })}\n\`\`\`` };
+}
+async function exportInfo() {
+  try { const { json, text } = await exportText(); const kb = Math.round(text.length / 1024);
+    $('#exportInfo').textContent = `${json.transactions.length ? json.transactions.length.toLocaleString() + ' transactions, ' : ''}${json.monthly.length} months · about ${kb} KB${kb > 60 ? ' – large; attaching the file may work better than pasting' : ''}`;
+  } catch (e) { }
+}
+async function copyExport() {
+  const { text } = await exportText();
+  if (await copyText(text)) toast('Copied – paste it into ChatGPT or Claude'); else { toast('Couldn’t copy – downloading instead', 1); downloadExport(); }
+}
+async function downloadExport() {
+  const { json } = await exportText();
+  const blob = new Blob([JSON.stringify(json, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `accounts-for-ai-${today()}.json`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function renderChat() {
+  const log = $('#chatLog'); if (!log) return;
+  log.innerHTML = S.chat.map(m => `<div style="${m.role === 'user' ? 'justify-self:end;background:var(--accent-soft);' : 'background:var(--surface-2);'}padding:10px 14px;border-radius:12px;max-width:min(760px,100%);line-height:1.55">${m.role === 'user' ? esc(m.content) : (m.content ? mdLite(m.content) : '<span class="muted">Thinking… (local models can take a minute)</span>')}</div>`).join('');
+  const sg = $('#chatSuggest'); if (sg) sg.style.display = S.chat.length ? 'none' : '';
+}
+async function askQ(q) {
+  q = (q || '').trim(); if (!q || S.asking) return;
+  S.asking = true; $('#askBtn').disabled = true; $('#askInput').value = '';
+  const history = S.chat.slice(-8);
+  S.chat.push({ role: 'user', content: q }, { role: 'assistant', content: '' });
+  const msg = S.chat[S.chat.length - 1];
+  renderChat();
+  try {
+    const r = await fetch('/api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'accounts' }, body: JSON.stringify({ question: q, history }) });
+    if (r.status === 401) return location.href = '/login';
+    if (!r.ok) { const j = await r.json().catch(() => ({})); msg.content = j.error || 'Request failed'; }
+    else {
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      for (;;) { const { done, value } = await reader.read(); if (done) break; msg.content += dec.decode(value, { stream: true }); renderChat(); }
+    }
+  } catch (e) { msg.content += '\n\n' + e.message; }
+  S.asking = false; renderChat(); const b = $('#askBtn'); if (b) b.disabled = false;
+}
+
 /* ---------------------------------------------------------------- accounts & categories */
 VIEWS.accounts = async function () {
   await loadBoot();
@@ -366,7 +465,8 @@ async function deleteCategory(id) { if (!confirm('Delete this category? Its tran
 
 /* ---------------------------------------------------------------- settings */
 VIEWS.settings = async function () {
-  const sec = await api('/api/security');
+  const [sec, ai] = await Promise.all([api('/api/security'), api('/api/ai/config')]);
+  if (S.aiPreset) { ai.provider = S.aiPreset; ai.base_url = S.aiPreset === 'ollama' ? 'http://ollama:11434' : 'https://api.openai.com/v1'; ai.model = ''; S.aiPreset = null; }
   S.redraw = null;
   const theme = document.documentElement.dataset.theme || 'dark';
   const cur = sec.password_set ? `<label class="field">Current password<input class="input" type="password" id="curPw" autocomplete="current-password"></label>` : '';
@@ -399,6 +499,24 @@ VIEWS.settings = async function () {
           <div style="font-size:20px;font-weight:650;margin:4px 0;font-family:var(--mono)">${esc(sec.client_ip)}</div>
           <div>${sec.client_is_local ? '<span class="up">● Inside a trusted network</span>' : '<span class="muted">● Not in a trusted network</span>'}</div>
           <p class="small muted" style="margin-bottom:0">Behind a reverse proxy (Nginx Proxy Manager, Caddy, Traefik)? Set the <code>TRUSTED_PROXIES</code> environment variable to the proxy's IP so the real visitor address is used – otherwise every visitor looks like the proxy. ${sec.trusted_proxies ? `Currently: <code>${esc(sec.trusted_proxies)}</code>` : 'Currently not set.'}</p>
+        </div>
+      </div></div>
+
+    <div class="card span-2"><div class="card-head"><h2>Ask AI – built-in chat (optional)</h2><span class="hint">Not needed for “Copy for AI”</span></div>
+      <div class="grid g-2">
+        <div class="grid">
+          <div class="seg" style="justify-self:start"><button class="${ai.provider === 'ollama' ? 'on' : ''}" onclick="aiPreset('ollama')">Ollama (local, free)</button><button class="${ai.provider === 'openai' ? 'on' : ''}" onclick="aiPreset('openai')">OpenAI-compatible API</button></div>
+          <label class="field">Server address<input class="input" id="aiUrl" value="${esc(ai.base_url || '')}" placeholder="${ai.provider === 'ollama' ? 'http://ollama:11434' : 'https://api.openai.com/v1'}"></label>
+          ${ai.provider === 'openai' ? `<label class="field">API key ${ai.has_key ? '(saved – leave blank to keep)' : ''}<input class="input" id="aiKey" type="password" placeholder="sk-…" autocomplete="off"></label>` : ''}
+          <label class="field">Model<div class="row" style="flex-wrap:nowrap"><input class="input" id="aiModel" list="dlModels" value="${esc(ai.model || '')}" placeholder="${ai.provider === 'ollama' ? 'e.g. llama3.2:3b or qwen2.5:7b' : 'pick from the list after Test'}" style="flex:1"><button class="btn" onclick="aiTest()">Test</button></div></label>
+          <datalist id="dlModels"></datalist>
+          <div class="row"><button class="btn primary" onclick="aiSave()">Save</button>${ai.provider === 'ollama' ? '<button class="btn" onclick="aiPull()">Download model</button>' : ''}${ai.has_key ? '<button class="btn ghost danger" onclick="aiSave(true)">Remove key</button>' : ''}</div>
+          <pre class="code small" id="aiOut" style="display:none;white-space:pre-wrap;margin:0"></pre>
+        </div>
+        <div class="small muted" style="line-height:1.7">
+          <b>Ollama</b> runs the AI on your own server – free, and your data never leaves home. Add the <code>ollama</code> service from the README to your stack, then type a model name and press <b>Download model</b>. Small models (3–8B) run on a CPU but are slow; a GPU helps a lot.<br><br>
+          <b>OpenAI-compatible</b> works with OpenAI, OpenRouter, Groq, Mistral and others. It's pay-per-use (usually cents per question) and your summary is sent to that company.<br><br>
+          <a href="/api/ai/context" target="_blank">See exactly what gets sent</a>
         </div>
       </div></div>
 
@@ -437,6 +555,32 @@ async function confirmTotp() { try { await api('/api/security/totp/confirm', { m
 async function disableTotp() { try { await api('/api/security/totp/disable', { method: 'POST', json: { current_password: val('curPw2') } }); toast('Two-factor turned off'); VIEWS.settings(); } catch (e) { toast(e.message, 1); } }
 async function saveLan() { try { await api('/api/security/lan', { method: 'POST', json: { enabled: $('#lanOn').checked, networks: val('lanNets'), current_password: val('curPw3') } }); toast('Saved'); await loadBoot(); VIEWS.settings(); } catch (e) { toast(e.message, 1); } }
 async function logout() { await api('/api/logout', { method: 'POST' }); location.href = '/login'; }
+function aiPreset(p) { S.aiPreset = p; VIEWS.settings(); }
+function aiOut(t) { const o = $('#aiOut'); o.style.display = t ? '' : 'none'; o.textContent = t; }
+async function aiSave(clearKey) {
+  const provider = document.querySelector('.seg button.on').textContent.startsWith('Ollama') ? 'ollama' : 'openai';
+  const body = { provider, base_url: val('aiUrl'), model: val('aiModel') };
+  if (val('aiKey')) body.api_key = val('aiKey');
+  if (clearKey === true) body.clear_key = true;
+  try { await api('/api/ai/config', { method: 'POST', json: body }); toast('Saved'); if (clearKey === true) VIEWS.settings(); return true; } catch (e) { toast(e.message, 1); return false; }
+}
+async function aiTest() {
+  if (!(await aiSave())) return;
+  aiOut('Connecting…');
+  try { const r = await api('/api/ai/models');
+    $('#dlModels').innerHTML = r.models.map(m => `<option value="${esc(m)}">`).join('');
+    aiOut(r.models.length ? `Connected. ${r.models.length} model(s) available:\n` + r.models.slice(0, 40).join('\n') : 'Connected, but no models yet. Type a model name and press Download model.');
+  } catch (e) { aiOut(e.message); }
+}
+async function aiPull() {
+  const name = val('aiModel'); if (!name) return toast('Type a model name first, e.g. llama3.2:3b', 1);
+  if (!(await aiSave())) return;
+  aiOut('Starting download of ' + name + '…');
+  const r = await fetch('/api/ai/pull', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'accounts' }, body: JSON.stringify({ model: name }) });
+  const reader = r.body.getReader(), dec = new TextDecoder(); let last = '';
+  for (;;) { const { done, value } = await reader.read(); if (done) break; last = (last + dec.decode(value)).split('\n').filter(Boolean).slice(-1)[0] || last; aiOut(last); }
+  aiOut(last + (last.startsWith('success') ? '\nReady – try it on the Ask AI page.' : ''));
+}
 function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch (e) { } VIEWS.settings(); }
 async function doImport() {
   const f = $('#xlsx').files[0]; if (!f) return toast('Choose a file first', 1);
