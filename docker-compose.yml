@@ -1,0 +1,25 @@
+services:
+  accounts:
+    build: .
+    image: accounts:latest
+    container_name: accounts
+    restart: unless-stopped
+    ports:
+      - "5055:8000"
+    environment:
+      - TZ=Europe/Dublin
+      - CURRENCY=EUR
+      - LOCALE=en-IE
+      # Set to your reverse proxy's IP/CIDR if you put one in front (e.g. 172.18.0.0/16),
+      # so the real visitor IP is used for the "skip password on local network" check.
+      - TRUSTED_PROXIES=
+      # Set to 1 if you only ever reach it over HTTPS
+      - COOKIE_SECURE=0
+    volumes:
+      - /srv/dev-disk-by-uuid-9903b55c-c775-4bdc-9caf-319cd27eb39a/appdata/accounts:/data
+    networks:
+      - myown
+
+networks:
+  myown:
+    external: true

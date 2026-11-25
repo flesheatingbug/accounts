@@ -1,0 +1,533 @@
+/* Accounts – single-page frontend (no build step, no external dependencies). */
+const S = { boot: null, txFilter: { q: '', year: '', month: '', category_id: '', account_id: '' }, txOffset: 0 };
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const CAT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+
+let money, money0, compact;
+function setupFormat(cur, loc) {
+  money = new Intl.NumberFormat(loc, { style: 'currency', currency: cur });
+  money0 = new Intl.NumberFormat(loc, { style: 'currency', currency: cur, maximumFractionDigits: 0 });
+  compact = new Intl.NumberFormat(loc, { style: 'currency', currency: cur, notation: 'compact', maximumFractionDigits: 1 });
+}
+const fm = v => money.format(v || 0);
+const fm0 = v => money0.format(v || 0);
+const fc = v => Math.abs(v) >= 10000 ? compact.format(v) : money0.format(v);
+const monthName = m => { const [y, mm] = m.split('-'); return `${MONTHS[+mm - 1]} ${y}`; };
+const shortMonth = m => MONTHS[+m.split('-')[1] - 1];
+const fdate = d => { const [y, m, dd] = d.split('-'); return `${+dd} ${MONTHS[+m - 1]} ${y}`; };
+const today = () => new Date().toISOString().slice(0, 10);
+const thisMonth = () => today().slice(0, 7);
+function addMonths(m, n) { let [y, mm] = m.split('-').map(Number); mm += n; while (mm < 1) { mm += 12; y--; } while (mm > 12) { mm -= 12; y++; } return `${y}-${String(mm).padStart(2, '0')}`; }
+function catColor(name) { let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return CAT_COLORS[h % CAT_COLORS.length]; }
+function pct(a, b) { if (!b) return null; return (a - b) / Math.abs(b) * 100; }
+function delta(cur, prev, goodWhenDown, label = 'vs last month') {
+  const p = pct(cur, prev); if (p == null) return `<span class="muted">No data ${label.replace('vs ', 'for ')}</span>`;
+  const up = p > 0, good = goodWhenDown ? !up : up;
+  return `<span class="${good ? 'up' : 'down'}">${up ? '▲' : '▼'} ${Math.abs(p).toFixed(0)}%</span> <span class="muted">${label}</span>`;
+}
+
+async function api(path, opts = {}) {
+  const o = { headers: { 'X-Requested-With': 'accounts' }, ...opts };
+  if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers['Content-Type'] = 'application/json'; delete o.json; }
+  const r = await fetch(path, o);
+  if (r.status === 401) { location.href = '/login'; throw new Error('unauthorised'); }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
+  return j;
+}
+function toast(msg, err) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = 'toast', 2600);
+}
+async function loadBoot() {
+  S.boot = await api('/api/bootstrap');
+  setupFormat(S.boot.currency, S.boot.locale);
+  $('#dlCategories').innerHTML = S.boot.categories.filter(c => c.kind !== 'system').map(c => `<option value="${esc(c.name)}">`).join('');
+  $('#dlDescriptions').innerHTML = S.boot.descriptions.map(d => `<option value="${esc(d)}">`).join('');
+  const a = S.boot.access;
+  $('#access').innerHTML = a === 'open' ? '<span class="dot warn"></span>No password set'
+    : a === 'lan' ? '<span class="dot"></span>Trusted local network' : '<span class="dot"></span>Signed in';
+}
+
+/* ---------------------------------------------------------------- icons & nav */
+const I = {
+  overview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>',
+  transactions: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
+  monthly: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
+  analysis: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  recurring: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/></svg>',
+  accounts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/></svg>',
+  settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+};
+const NAV = [['overview', 'Overview'], ['transactions', 'Transactions'], ['monthly', 'Monthly'], ['analysis', 'Analysis'],
+  ['recurring', 'Recurring'], ['accounts', 'Accounts'], ['settings', 'Settings']];
+function renderNav(active) {
+  const html = NAV.map(([k, n]) => `<a href="#/${k}" class="${k === active ? 'active' : ''}">${I[k]}<span>${n}</span></a>`).join('');
+  $('#nav').innerHTML = html;
+  $('#mnav').innerHTML = NAV.filter(([k]) => k !== 'recurring' && k !== 'accounts').map(([k, n]) =>
+    `<a href="#/${k}" class="${k === active ? 'active' : ''}">${I[k]}<span>${n}</span></a>`).join('');
+}
+
+/* ---------------------------------------------------------------- router */
+const VIEWS = {};
+async function route() {
+  const [name, arg] = (location.hash.replace(/^#\/?/, '') || 'overview').split('/');
+  const v = VIEWS[name] ? name : 'overview';
+  renderNav(v);
+  try { await VIEWS[v](arg); } catch (e) { if (e.message !== 'unauthorised') $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
+}
+window.addEventListener('hashchange', route);
+window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(() => S.redraw && S.redraw(), 150); });
+
+function banner() {
+  if (S.boot.password_set) return '';
+  return `<div class="banner"><span><b>No password set.</b> Anyone who can reach this page can see your finances.</span><a class="btn" href="#/settings">Secure it</a></div>`;
+}
+function emptyState() {
+  return `<div class="card empty"><h2 style="margin-bottom:8px">No transactions yet</h2>
+    <p>Import your Accounts spreadsheet, or start adding transactions.</p>
+    <div class="row" style="justify-content:center;margin-top:12px"><a class="btn primary" href="#/settings">Import .xlsx</a><button class="btn" onclick="openTx()">Add transaction</button></div></div>`;
+}
+
+/* ---------------------------------------------------------------- overview */
+VIEWS.overview = async function () {
+  const d = await api('/api/dashboard');
+  const t = d.totals, tm = d.this_month || { income: 0, spending: 0 }, pm = d.prev_month || { income: 0, spending: 0 };
+  $('#view').innerHTML = `${banner()}
+  <div class="page-head"><div><h1>Overview</h1><div class="sub">${new Date().toLocaleDateString(S.boot.locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</div></div>
+    <button class="btn primary hide-sm" onclick="openTx()">+ Add transaction</button></div>
+  ${S.boot.years.length ? '' : emptyState()}
+  <div class="grid g-4">
+    <div class="card stat hero"><div class="label">Total balance</div><div class="value">${fm(t.assets)}</div>
+      <div class="delta">${t.liabilities ? `Net worth <b>${fm(t.net_worth)}</b> after ${fm(t.liabilities)} owed` : 'Across all active accounts'}</div></div>
+    <div class="card stat"><div class="label">Spent this month</div><div class="value">${fm(tm.spending)}</div><div class="delta">${delta(tm.spending, pm.spending, true)}</div></div>
+    <div class="card stat"><div class="label">Income this month</div><div class="value">${fm(tm.income)}</div><div class="delta">${delta(tm.income, pm.income, false)}</div></div>
+    <div class="card stat"><div class="label">Net this year</div><div class="value ${d.ytd.income - d.ytd.spending >= 0 ? 'pos' : ''}">${fm(d.ytd.income - d.ytd.spending)}</div>
+      <div class="delta muted">${fm0(d.ytd.income)} in · ${fm0(d.ytd.spending)} out</div></div>
+  </div>
+  <div class="card mt"><div class="card-head"><h2>Accounts</h2><a class="small" href="#/accounts">Manage</a></div>
+    <div class="acct-list">${d.accounts.map(a => `<a class="acct" href="#/transactions" onclick="S.txFilter={q:'',year:'',month:'',category_id:'',account_id:'${a.id}'}">
+      <div class="n"><span>${esc(a.name)}</span>${a.type !== 'bank' ? `<span class="tag">${a.type}</span>` : ''}</div>
+      <div class="b ${a.type === 'liability' ? 'down' : ''}">${fm(a.type === 'liability' ? -Math.abs(a.balance) : a.balance)}</div></a>`).join('')}</div></div>
+  <div class="grid g-21 mt">
+    <div class="card"><div class="card-head"><h2>Income vs spending</h2><div class="legend"><span><i style="background:var(--series-1)"></i>Income</span><span><i style="background:var(--series-2)"></i>Spending</span></div></div>
+      <div class="chart" id="chMonths"></div></div>
+    <div class="card"><div class="card-head"><h2>Recent</h2><a class="small" href="#/transactions">All</a></div>
+      ${d.recent.map(txLine).join('') || '<div class="empty">Nothing yet</div>'}</div>
+  </div>
+  <div class="grid g-21 mt">
+    <div class="card"><div class="card-head"><h2>Balance over time</h2><span class="hint">Sum of account balances at each month end</span></div><div class="chart" id="chNw"></div></div>
+    <div class="card stat"><div class="label">Recurring bills</div><div class="value">${fm(-d.recurring)}<span class="muted small"> / month</span></div>
+      <div class="delta">Estimated from transactions marked as repeating. <a href="#/recurring">See all</a></div></div>
+  </div>`;
+  S.redraw = () => {
+    barChart($('#chMonths'), { labels: d.months.map(m => shortMonth(m.month)), titles: d.months.map(m => monthName(m.month)),
+      series: [{ name: 'Income', values: d.months.map(m => m.income), color: '--series-1' }, { name: 'Spending', values: d.months.map(m => m.spending), color: '--series-2' }],
+      fmt: fm, fmtAxis: fc, height: 300, extra: i => [{ name: 'Net', value: fm(d.months[i].income - d.months[i].spending) }],
+      onClick: i => location.hash = '#/monthly/' + d.months[i].month });
+    const nw = d.networth.slice(-60);
+    lineChart($('#chNw'), { labels: nw.map(p => shortMonth(p.month) + ' ' + p.month.slice(2, 4)), titles: nw.map(p => monthName(p.month)),
+      series: [{ name: 'Balance', values: nw.map(p => p.value), color: '--series-1' }], fmt: fm, fmtAxis: fc, area: true, tight: true });
+  };
+  S.redraw();
+};
+function amt(t) {
+  if (t.entries && t.entries.length > 1 && Math.abs(t.net) < 0.005) return `<span class="muted">${fm(Math.abs(t.entries[0].amount))} moved</span>`;
+  return (t.net > 0 ? '+' : '') + fm(t.net);
+}
+function txLine(t) {
+  return `<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);cursor:pointer;flex-wrap:nowrap" onclick="openTx(${t.id})">
+    <div class="desc" style="min-width:0;overflow:hidden">${esc(t.description || t.category || '—')}<span class="d2">${fdate(t.date)} · ${esc(t.category || '')}</span></div>
+    <div class="amount ${t.net > 0 ? 'in' : ''}">${amt(t)}</div></div>`;
+}
+
+/* ---------------------------------------------------------------- transactions */
+VIEWS.transactions = async function () {
+  const f = S.txFilter;
+  const months = f.year ? MONTHS.map((m, i) => `<option value="${f.year}-${String(i + 1).padStart(2, '0')}" ${f.month === `${f.year}-${String(i + 1).padStart(2, '0')}` ? 'selected' : ''}>${m}</option>`).join('') : '';
+  $('#view').innerHTML = `${banner()}
+  <div class="page-head"><div><h1>Transactions</h1><div class="sub" id="txCount"></div></div>
+    <div class="row"><a class="btn" href="/api/export.csv">Export CSV</a><button class="btn primary" onclick="openTx()">+ Add</button></div></div>
+  <div class="card">
+    <div class="row" style="margin-bottom:14px">
+      <input class="input" id="fQ" placeholder="Search description, details, category…" value="${esc(f.q)}" style="flex:1;min-width:200px">
+      <select class="input" id="fYear"><option value="">All years</option>${S.boot.years.map(y => `<option ${y === f.year ? 'selected' : ''}>${y}</option>`).join('')}</select>
+      <select class="input" id="fMonth" ${f.year ? '' : 'disabled'}><option value="">All months</option>${months}</select>
+      <select class="input" id="fCat"><option value="">All categories</option>${S.boot.categories.map(c => `<option value="${c.id}" ${String(c.id) === String(f.category_id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+      <select class="input" id="fAcct"><option value="">All accounts</option>${S.boot.accounts.map(a => `<option value="${a.id}" ${String(a.id) === String(f.account_id) ? 'selected' : ''}>${esc(a.name)}${a.archived ? ' (closed)' : ''}</option>`).join('')}</select>
+    </div>
+    <div class="scroll"><table class="table"><thead><tr><th>Date</th><th>Description</th><th class="hide-sm">Category</th><th class="hide-sm">Account</th><th class="r">Amount</th></tr></thead><tbody id="txBodyRows"></tbody></table></div>
+    <div class="row" style="justify-content:center;margin-top:14px"><button class="btn" id="more" style="display:none">Load more</button></div>
+  </div>`;
+  const reload = () => { S.txOffset = 0; loadTx(false); };
+  $('#fQ').addEventListener('input', () => { f.q = $('#fQ').value; clearTimeout(S._q); S._q = setTimeout(reload, 250); });
+  $('#fYear').addEventListener('change', () => { f.year = $('#fYear').value; f.month = ''; VIEWS.transactions(); });
+  $('#fMonth').addEventListener('change', () => { f.month = $('#fMonth').value; reload(); });
+  $('#fCat').addEventListener('change', () => { f.category_id = $('#fCat').value; reload(); });
+  $('#fAcct').addEventListener('change', () => { f.account_id = $('#fAcct').value; reload(); });
+  $('#more').addEventListener('click', () => { S.txOffset += 200; loadTx(true); });
+  S.redraw = null;
+  reload();
+};
+async function loadTx(append) {
+  const p = new URLSearchParams(Object.entries(S.txFilter).filter(([, v]) => v));
+  p.set('limit', 200); p.set('offset', S.txOffset);
+  const d = await api('/api/transactions?' + p);
+  const html = d.rows.map(t => `<tr class="click" onclick="openTx(${t.id})">
+    <td style="white-space:nowrap">${fdate(t.date)}</td>
+    <td class="desc">${esc(t.description || t.category || '—')}${t.repeat ? `<span class="rep">↻ ${esc(t.repeat)}</span>` : ''}${t.details ? `<span class="d2">${esc(t.details)}</span>` : ''}</td>
+    <td class="hide-sm"><span class="chip"><i style="background:${catColor(t.category)}"></i>${esc(t.category || 'Uncategorised')}</span></td>
+    <td class="hide-sm muted">${t.entries.map(e => esc(e.account)).join(' → ')}</td>
+    <td class="amount ${t.net > 0 ? 'in' : ''}">${amt(t)}</td></tr>`).join('');
+  const tb = $('#txBodyRows'); if (!tb) return;
+  tb.innerHTML = (append ? tb.innerHTML : '') + (html || (append ? '' : '<tr><td colspan="5" class="empty">No transactions match.</td></tr>'));
+  $('#txCount').textContent = `${d.total.toLocaleString()} transactions · net ${fm(d.sum)}`;
+  $('#more').style.display = S.txOffset + 200 < d.total ? '' : 'none';
+}
+
+/* ---------------------------------------------------------------- monthly */
+VIEWS.monthly = async function (arg) {
+  const month = /^\d{4}-\d{2}$/.test(arg || '') ? arg : thisMonth();
+  const d = await api('/api/monthly?month=' + month);
+  const s = d.summary;
+  const spendCats = d.categories.filter(c => c.total < 0 || c.budget);
+  const maxSpend = Math.max(1, ...spendCats.map(c => Math.max(-c.total, -c.avg, c.budget || 0)));
+  const incomeCats = d.categories.filter(c => c.total > 0).sort((a, b) => b.total - a.total);
+  $('#view').innerHTML = `${banner()}
+  <div class="page-head"><div class="row">
+      <a class="btn icon" href="#/monthly/${addMonths(month, -1)}" aria-label="Previous month">‹</a>
+      <h1 style="min-width:150px;text-align:center">${monthName(month)}</h1>
+      <a class="btn icon" href="#/monthly/${addMonths(month, 1)}" aria-label="Next month">›</a>
+      ${month !== thisMonth() ? `<a class="btn ghost small" href="#/monthly">This month</a>` : ''}
+    </div><input class="input" type="month" value="${month}" onchange="location.hash='#/monthly/'+this.value"></div>
+  <div class="grid g-4">
+    <div class="card stat"><div class="label">Spent</div><div class="value">${fm(s.spending)}</div><div class="delta">${delta(s.spending, d.prev.spending, true)}</div></div>
+    <div class="card stat"><div class="label">Income</div><div class="value">${fm(s.income)}</div><div class="delta">${delta(s.income, d.prev.income, false)}</div></div>
+    <div class="card stat"><div class="label">Left over</div><div class="value ${s.net >= 0 ? 'pos' : 'down'}">${fm(s.net)}</div><div class="delta muted">${s.income ? `${(s.net / s.income * 100).toFixed(0)}% of income saved` : '&nbsp;'}</div></div>
+    <div class="card stat"><div class="label">Same month last year</div><div class="value">${fm(d.last_year.spending)}</div><div class="delta">${delta(s.spending, d.last_year.spending, true, 'this year vs last')}</div></div>
+  </div>
+  <div class="grid g-2 mt">
+    <div class="card"><div class="card-head"><h2>Spending through the month</h2>
+      <div class="legend"><span><i class="line" style="background:var(--series-2)"></i>${shortMonth(month)}</span><span><i class="dash"></i>${d.history_months}-month average</span></div></div>
+      <div class="chart" id="chCum"></div></div>
+    <div class="card"><div class="card-head"><h2>Biggest expenses</h2></div>
+      ${d.biggest.map(t => `<div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);flex-wrap:nowrap;cursor:pointer" onclick="openTx(${t.id})">
+        <div class="desc">${esc(t.description || t.category)}<span class="d2">${fdate(t.date)} · ${esc(t.category)}</span></div><div class="amount">${fm(t.net)}</div></div>`).join('') || '<div class="empty">No spending</div>'}</div>
+  </div>
+  <div class="card mt"><div class="card-head"><h2>Spending by category</h2><div class="legend"><span><i style="background:var(--series-2)"></i>This month</span><span><i style="width:2px;height:12px;background:var(--text-secondary)"></i>Usual (avg)</span><span><i style="background:var(--neg)"></i>Over budget</span></div></div>
+    ${spendCats.map(c => {
+      const sp = -Math.min(c.total, 0), over = c.budget && sp > c.budget;
+      return `<div class="cbar"><div class="nm">${esc(c.category)}</div>
+        <div class="track"><div class="fill ${over ? 'over' : ''}" style="width:${sp / maxSpend * 100}%"></div>
+          ${c.avg < 0 ? `<div class="marker" style="left:calc(${-c.avg / maxSpend * 100}% - 1px)" title="Average ${fm(-c.avg)}"></div>` : ''}</div>
+        <div class="v amount">${fm(sp)}<span class="s">${c.budget ? `of ${fm0(c.budget)} budget` : c.avg < 0 ? `avg ${fm0(-c.avg)}` : 'new this month'}</span></div></div>`;
+    }).join('') || '<div class="empty">No spending this month</div>'}
+  </div>
+  ${incomeCats.length ? `<div class="card mt"><div class="card-head"><h2>Income</h2></div>${incomeCats.map(c => `<div class="row" style="justify-content:space-between;padding:6px 0"><span>${esc(c.category)}</span><span class="amount in">+${fm(c.total)}</span></div>`).join('')}</div>` : ''}
+  <div class="card mt"><div class="card-head"><h2>All transactions</h2><span class="hint">${d.transactions.length}</span></div>
+    <div class="scroll"><table class="table"><tbody>${d.transactions.map(t => `<tr class="click" onclick="openTx(${t.id})"><td style="white-space:nowrap">${fdate(t.date)}</td>
+      <td class="desc">${esc(t.description || t.category || '—')}<span class="d2">${t.description ? esc(t.category || '') : ''}${t.details ? ' · ' + esc(t.details) : ''}</span></td>
+      <td class="hide-sm muted">${t.entries.map(e => esc(e.account)).join(' → ')}</td><td class="amount ${t.net > 0 ? 'in' : ''}">${amt(t)}</td></tr>`).join('') || '<tr><td class="empty">Nothing recorded</td></tr>'}</tbody></table></div></div>`;
+  S.redraw = () => {
+    const days = d.cumulative_avg.length;
+    lineChart($('#chCum'), { labels: Array.from({ length: days }, (_, i) => String(i + 1)), titles: Array.from({ length: days }, (_, i) => `${i + 1} ${shortMonth(month)}`),
+      series: [{ name: shortMonth(month), values: Array.from({ length: days }, (_, i) => d.cumulative[i] ?? null), color: '--series-2' },
+        { name: 'Average', values: d.cumulative_avg, color: '--text-secondary', dash: true }], fmt: fm, fmtAxis: fc });
+  };
+  S.redraw();
+};
+
+/* ---------------------------------------------------------------- analysis */
+VIEWS.analysis = async function (arg) {
+  const d = await api('/api/analysis' + (arg ? '?year=' + arg : ''));
+  const s = d.summary;
+  const spendCats = d.categories.filter(c => c.total < 0);
+  const maxC = Math.max(1, ...spendCats.map(c => -c.total));
+  const heatMax = Math.max(1, ...spendCats.flatMap(c => c.months.map(v => -v)));
+  const heatColor = v => { if (v >= 0) return 'transparent'; const a = Math.min(1, -v / heatMax); return `color-mix(in srgb, var(--series-1) ${Math.round(8 + a * 70)}%, transparent)`; };
+  const wd = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  $('#view').innerHTML = `${banner()}
+  <div class="page-head"><div><h1>Analysis</h1><div class="sub">${s.months_counted < 12 ? `${s.months_counted} months so far in ${d.year}` : `Full year ${d.year}`}</div></div>
+    <select class="input" onchange="location.hash='#/analysis/'+this.value">${d.years.map(y => `<option ${y === d.year ? 'selected' : ''}>${y}</option>`).join('')}</select></div>
+  <div class="grid g-4">
+    <div class="card stat"><div class="label">Income</div><div class="value">${fm0(s.income)}</div><div class="delta">${delta(s.income, s.prev.income, false, 'vs last year')}</div></div>
+    <div class="card stat"><div class="label">Spending</div><div class="value">${fm0(s.spending)}</div><div class="delta">${delta(s.spending, s.prev.spending, true, 'vs last year')}</div></div>
+    <div class="card stat"><div class="label">Profit / loss</div><div class="value ${s.net >= 0 ? 'pos' : 'down'}">${fm0(s.net)}</div><div class="delta muted">${s.savings_rate != null ? `Savings rate ${s.savings_rate}%` : ''}</div></div>
+    <div class="card stat"><div class="label">Average monthly spend</div><div class="value">${fm0(s.avg_spend_month)}</div><div class="delta muted">over ${s.months_counted} months</div></div>
+  </div>
+  <div class="card mt"><div class="card-head"><h2>Month by month</h2><div class="legend"><span><i style="background:var(--series-1)"></i>Income</span><span><i style="background:var(--series-2)"></i>Spending</span></div></div><div class="chart" id="chM"></div></div>
+  <div class="grid g-2 mt">
+    <div class="card"><div class="card-head"><h2>Where the money went</h2><span class="hint">vs ${+d.year - 1}</span></div>
+      ${spendCats.map(c => { const p = pct(-c.total, -c.prev); return `<div class="cbar"><a class="nm" style="color:inherit" href="#/transactions" onclick="S.txFilter={q:'',year:'${d.year}',month:'',category_id:'${(S.boot.categories.find(x => x.name === c.category) || {}).id || ''}',account_id:''}">${esc(c.category)}</a>
+        <div class="track"><div class="fill" style="width:${-c.total / maxC * 100}%"></div></div>
+        <div class="v amount">${fm0(-c.total)}<span class="s">${fm0(-c.avg_month)}/mo${c.prev < 0 && p != null ? ` · <span class="${p > 0 ? 'down' : 'up'}">${p > 0 ? '▲' : '▼'}${Math.abs(p).toFixed(0)}%</span>` : ''}</span></div></div>`; }).join('') || '<div class="empty">No spending</div>'}</div>
+    <div>
+      <div class="card"><div class="card-head"><h2>Top payees</h2></div>
+        <table class="table"><tbody>${d.payees.map(p => `<tr><td class="desc">${esc(p.name)}<span class="d2">${p.count} payment${p.count === 1 ? '' : 's'}</span></td><td class="amount">${fm(p.total)}</td></tr>`).join('') || '<tr><td class="empty">Add descriptions to see payees</td></tr>'}</tbody></table></div>
+      <div class="card mt"><div class="card-head"><h2>Spending by weekday</h2></div><div class="chart" id="chW"></div></div>
+    </div>
+  </div>
+  <div class="card mt"><div class="card-head"><h2>Category × month</h2><span class="hint">Darker = more spent</span></div>
+    <div class="scroll"><table class="table heat"><thead><tr><th>Category</th>${MONTHS.map(m => `<th>${m}</th>`).join('')}<th>Total</th></tr></thead>
+    <tbody>${spendCats.map(c => `<tr><td>${esc(c.category)}</td>${c.months.map(v => `<td style="background:${heatColor(v)}">${v < 0 ? Math.round(-v).toLocaleString() : ''}</td>`).join('')}<td><b>${Math.round(-c.total).toLocaleString()}</b></td></tr>`).join('')}</tbody></table></div></div>
+  <div class="grid g-2 mt">
+    <div class="card"><div class="card-head"><h2>Year over year</h2><div class="legend"><span><i style="background:var(--series-1)"></i>Income</span><span><i style="background:var(--series-2)"></i>Spending</span></div></div><div class="chart" id="chY"></div></div>
+    <div class="card"><div class="card-head"><h2>Profit / loss by year</h2></div><table class="table"><tbody>${d.years_summary.slice().reverse().map(y => `<tr><td><a href="#/analysis/${y.year}">${y.year}</a></td><td class="amount muted">${fm0(y.income)} in</td><td class="amount muted hide-sm">${fm0(y.spending)} out</td><td class="amount ${y.net >= 0 ? 'in' : 'down'}">${y.net >= 0 ? '+' : ''}${fm0(y.net)}</td></tr>`).join('')}</tbody></table></div>
+  </div>`;
+  S.redraw = () => {
+    barChart($('#chM'), { labels: d.months.map(m => shortMonth(m.month)), titles: d.months.map(m => monthName(m.month)), height: 260,
+      series: [{ name: 'Income', values: d.months.map(m => m.income), color: '--series-1' }, { name: 'Spending', values: d.months.map(m => m.spending), color: '--series-2' }],
+      fmt: fm, fmtAxis: fc, extra: i => [{ name: 'Net', value: fm(d.months[i].income - d.months[i].spending) }], onClick: i => location.hash = '#/monthly/' + d.months[i].month });
+    barChart($('#chW'), { labels: wd, series: [{ name: 'Spending', values: d.weekday, color: '--series-2' }], fmt: fm, fmtAxis: fc, height: 180 });
+    barChart($('#chY'), { labels: d.years_summary.map(y => y.year), series: [{ name: 'Income', values: d.years_summary.map(y => y.income), color: '--series-1' },
+      { name: 'Spending', values: d.years_summary.map(y => y.spending), color: '--series-2' }], fmt: fm0, fmtAxis: fc,
+      extra: i => [{ name: 'Profit', value: fm0(d.years_summary[i].net) }], onClick: i => location.hash = '#/analysis/' + d.years_summary[i].year });
+  };
+  S.redraw();
+};
+
+/* ---------------------------------------------------------------- recurring */
+VIEWS.recurring = async function () {
+  const d = await api('/api/recurring');
+  const active = d.items.filter(i => !i.stale), stale = d.items.filter(i => i.stale);
+  const row = i => `<tr><td class="desc">${esc(i.description || i.category)}<span class="d2">${esc(i.category)}</span></td><td><span class="chip">${esc(i.repeat)}</span></td>
+    <td class="amount ${i.amount > 0 ? 'in' : ''}">${fm(i.amount)}</td><td class="amount muted hide-sm">${i.monthly ? fm(i.monthly) + '/mo' : '—'}</td>
+    <td class="hide-sm">${fdate(i.last_date)}</td><td>${i.stale ? '<span class="muted">Ended?</span>' : fdate(i.next_due)}</td></tr>`;
+  S.redraw = null;
+  $('#view').innerHTML = `${banner()}
+  <div class="page-head"><div><h1>Recurring</h1><div class="sub">Transactions marked Weekly, Monthly, Quarterly or Annual in the last 13 months</div></div></div>
+  <div class="grid g-3">
+    <div class="card stat"><div class="label">Bills per month</div><div class="value">${fm(-d.monthly_total)}</div></div>
+    <div class="card stat"><div class="label">Bills per year</div><div class="value">${fm0(-d.monthly_total * 12)}</div></div>
+    <div class="card stat"><div class="label">Regular income per month</div><div class="value">${fm(d.monthly_income)}</div></div>
+  </div>
+  <div class="card mt"><div class="scroll"><table class="table"><thead><tr><th>Item</th><th>Repeats</th><th class="r">Last amount</th><th class="r hide-sm">Monthly</th><th class="hide-sm">Last paid</th><th>Next due</th></tr></thead>
+    <tbody>${active.map(row).join('') || '<tr><td colspan="6" class="empty">Mark transactions as repeating to track them here.</td></tr>'}</tbody></table></div></div>
+  ${stale.length ? `<div class="card mt"><div class="card-head"><h2>Not seen recently</h2><span class="hint">Probably finished or cancelled – not counted above</span></div><div class="scroll"><table class="table"><tbody>${stale.map(row).join('')}</tbody></table></div></div>` : ''}`;
+};
+
+/* ---------------------------------------------------------------- accounts & categories */
+VIEWS.accounts = async function () {
+  await loadBoot();
+  const b = S.boot;
+  S.redraw = null;
+  $('#view').innerHTML = `${banner()}
+  <div class="page-head"><div><h1>Accounts & categories</h1><div class="sub">Total ${fm(b.totals.assets)}${b.totals.liabilities ? ` · owed ${fm(b.totals.liabilities)}` : ''}</div></div>
+    <button class="btn primary" onclick="newAccount()">+ New account</button></div>
+  <div class="card"><div class="scroll"><table class="table"><thead><tr><th>Account</th><th>Type</th><th class="r">From transactions</th><th class="r">Value override</th><th class="r">Balance</th><th></th></tr></thead><tbody>
+    ${b.accounts.map(a => `<tr data-id="${a.id}" style="${a.archived ? 'opacity:.55' : ''}">
+      <td><input class="input" value="${esc(a.name)}" data-k="name" style="width:100%;min-width:140px"></td>
+      <td><select class="input" data-k="type">${['bank', 'investment', 'liability'].map(t => `<option ${t === a.type ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
+      <td class="amount muted">${fm(a.computed)}</td>
+      <td class="r"><input class="input amount" style="width:120px" data-k="manual_value" placeholder="—" value="${a.manual_value ?? ''}" title="Set for stocks, crypto or loans whose value isn't the sum of transactions"></td>
+      <td class="amount"><b>${fm(a.balance)}</b></td>
+      <td class="r" style="white-space:nowrap"><button class="btn small" onclick="saveAccount(${a.id})">Save</button>
+        <button class="btn ghost small" onclick="archiveAccount(${a.id}, ${a.archived ? 0 : 1})">${a.archived ? 'Restore' : 'Archive'}</button></td></tr>`).join('')}
+  </tbody></table></div><p class="muted small">“Value override” replaces the computed balance – use it for stock/crypto market value or a loan’s outstanding amount (type <i>liability</i>).</p></div>
+  <div class="card mt"><div class="card-head"><h2>Categories</h2><span class="hint">Rename to an existing name to merge. “Transfer” categories (like Visa top-ups) are left out of income/spending.</span></div>
+    <div class="scroll"><table class="table"><thead><tr><th>Name</th><th>Kind</th><th class="r">Monthly budget</th><th class="r">Used</th><th></th></tr></thead><tbody>
+    ${b.categories.filter(c => c.kind !== 'system').map(c => `<tr data-cid="${c.id}"><td><input class="input" value="${esc(c.name)}" data-k="name" style="width:100%;min-width:140px"></td>
+      <td><select class="input" data-k="kind"><option value="normal" ${c.kind === 'normal' ? 'selected' : ''}>Income / spending</option><option value="transfer" ${c.kind === 'transfer' ? 'selected' : ''}>Transfer</option></select></td>
+      <td class="r"><input class="input amount" style="width:110px" data-k="budget" placeholder="—" value="${c.budget ?? ''}"></td>
+      <td class="r muted">${c.n}× ${c.last_used ? '· ' + c.last_used.slice(0, 4) : ''}</td>
+      <td class="r" style="white-space:nowrap"><button class="btn small" onclick="saveCategory(${c.id})">Save</button><button class="btn ghost small danger" onclick="deleteCategory(${c.id})">Delete</button></td></tr>`).join('')}
+    </tbody></table></div></div>`;
+};
+function rowVals(tr) { const o = {}; tr.querySelectorAll('[data-k]').forEach(i => o[i.dataset.k] = i.value); return o; }
+async function saveAccount(id) { try { await api('/api/accounts/' + id, { method: 'PUT', json: rowVals($(`tr[data-id="${id}"]`)) }); toast('Account saved'); VIEWS.accounts(); } catch (e) { toast(e.message, 1); } }
+async function archiveAccount(id, v) { await api('/api/accounts/' + id, { method: 'PUT', json: { archived: v } }); VIEWS.accounts(); }
+async function newAccount() {
+  const name = prompt('Account name'); if (!name) return;
+  const ob = prompt('Current balance (optional)', '0');
+  try { await api('/api/accounts', { method: 'POST', json: { name, opening_balance: ob } }); toast('Account added'); VIEWS.accounts(); } catch (e) { toast(e.message, 1); }
+}
+async function saveCategory(id) { try { const r = await api('/api/categories/' + id, { method: 'PUT', json: rowVals($(`tr[data-cid="${id}"]`)) }); toast(r.merged_into ? 'Merged' : 'Category saved'); VIEWS.accounts(); } catch (e) { toast(e.message, 1); } }
+async function deleteCategory(id) { if (!confirm('Delete this category? Its transactions move to Uncategorised.')) return; await api('/api/categories/' + id, { method: 'DELETE' }); VIEWS.accounts(); }
+
+/* ---------------------------------------------------------------- settings */
+VIEWS.settings = async function () {
+  const sec = await api('/api/security');
+  S.redraw = null;
+  const theme = document.documentElement.dataset.theme || 'dark';
+  const cur = sec.password_set ? `<label class="field">Current password<input class="input" type="password" id="curPw" autocomplete="current-password"></label>` : '';
+  $('#view').innerHTML = `
+  <div class="page-head"><div><h1>Settings</h1></div></div>
+  <div class="grid g-2">
+    <div class="card"><div class="card-head"><h2>Password</h2><span class="chip">${sec.password_set ? '<i style="background:var(--pos)"></i>On' : '<i style="background:var(--warn)"></i>Off'}</span></div>
+      <div class="grid">${cur}
+        <label class="field">${sec.password_set ? 'New password (leave blank to remove the password)' : 'New password (at least 8 characters)'}<input class="input" type="password" id="newPw" autocomplete="new-password"></label>
+        <label class="field">Confirm new password<input class="input" type="password" id="newPw2" autocomplete="new-password"></label>
+        <div><button class="btn primary" onclick="savePassword()">${sec.password_set ? 'Update password' : 'Set password'}</button></div></div></div>
+
+    <div class="card"><div class="card-head"><h2>Two-factor (authenticator app)</h2><span class="chip">${sec.totp_enabled ? '<i style="background:var(--pos)"></i>On' : 'Off'}</span></div>
+      <div id="totpArea" class="grid">
+        ${!sec.password_set ? '<p class="muted">Set a password first.</p>' : sec.totp_enabled
+          ? `<p class="muted">You'll be asked for a 6-digit code after your password.</p>${cur ? `<label class="field">Current password<input class="input" type="password" id="curPw2"></label>` : ''}<div><button class="btn danger" onclick="disableTotp()">Turn off two-factor</button></div>`
+          : `<p class="muted">Works with Google Authenticator, Aegis, 2FAS, Authy, Bitwarden, 1Password, etc.</p><label class="field">Current password<input class="input" type="password" id="curPw2"></label><div><button class="btn primary" onclick="beginTotp()">Set up two-factor</button></div>`}
+      </div></div>
+
+    <div class="card span-2"><div class="card-head"><h2>Skip sign-in on my home network</h2><span class="chip">${sec.lan_bypass ? '<i style="background:var(--pos)"></i>On' : 'Off'}</span></div>
+      <div class="grid g-2">
+        <div class="grid">
+          <label class="check"><input type="checkbox" id="lanOn" ${sec.lan_bypass ? 'checked' : ''} ${sec.password_set ? '' : 'disabled'}> Don't ask for a password from these networks</label>
+          <label class="field">Trusted networks (comma separated, CIDR)<input class="input" id="lanNets" value="${esc(sec.lan_networks)}"></label>
+          ${sec.password_set ? `<label class="field">Current password<input class="input" type="password" id="curPw3"></label>` : ''}
+          <div><button class="btn primary" onclick="saveLan()" ${sec.password_set ? '' : 'disabled'}>Save</button></div>
+        </div>
+        <div class="card" style="background:var(--surface-2)">
+          <div class="small muted">This device, as the server sees it</div>
+          <div style="font-size:20px;font-weight:650;margin:4px 0;font-family:var(--mono)">${esc(sec.client_ip)}</div>
+          <div>${sec.client_is_local ? '<span class="up">● Inside a trusted network</span>' : '<span class="muted">● Not in a trusted network</span>'}</div>
+          <p class="small muted" style="margin-bottom:0">Behind a reverse proxy (Nginx Proxy Manager, Caddy, Traefik)? Set the <code>TRUSTED_PROXIES</code> environment variable to the proxy's IP so the real visitor address is used – otherwise every visitor looks like the proxy. ${sec.trusted_proxies ? `Currently: <code>${esc(sec.trusted_proxies)}</code>` : 'Currently not set.'}</p>
+        </div>
+      </div></div>
+
+    <div class="card"><div class="card-head"><h2>Import spreadsheet</h2></div>
+      <p class="muted" style="margin-top:0">Upload your Accounts .xlsx. <b>This replaces all current data</b> (a backup is saved first in <code>/data/backups</code>). Yearly sheets are read and reconciled so balances match the spreadsheet.</p>
+      <div class="row"><input type="file" id="xlsx" accept=".xlsx,.xlsm" class="input" style="flex:1"><button class="btn primary" onclick="doImport()">Import</button></div>
+      <div id="impResult" class="small muted" style="margin-top:10px"></div></div>
+
+    <div class="card"><div class="card-head"><h2>Data & appearance</h2></div>
+      <div class="grid">
+        <div class="row"><a class="btn" href="/api/export.csv">Export CSV</a><a class="btn" href="/api/backup">Download database backup</a></div>
+        <div class="row"><span>Theme</span><div class="seg"><button class="${theme === 'dark' ? 'on' : ''}" onclick="setTheme('dark')">Dark</button><button class="${theme === 'light' ? 'on' : ''}" onclick="setTheme('light')">Light</button></div></div>
+        ${sec.password_set && sec.access !== 'lan' ? '<div><button class="btn" onclick="logout()">Sign out</button></div>' : ''}
+      </div></div>
+  </div>`;
+};
+const val = id => ($('#' + id) || {}).value || '';
+async function savePassword() {
+  if (val('newPw') !== val('newPw2')) return toast('New passwords don\'t match', 1);
+  if (!val('newPw') && !confirm('Remove the password? Anyone who can reach this page will see your finances.')) return;
+  try { await api('/api/security/password', { method: 'POST', json: { current_password: val('curPw'), new_password: val('newPw') } }); toast('Password updated'); await loadBoot(); VIEWS.settings(); } catch (e) { toast(e.message, 1); }
+}
+async function beginTotp() {
+  try {
+    const r = await api('/api/security/totp/begin', { method: 'POST', json: { current_password: val('curPw2') } });
+    $('#totpArea').innerHTML = `<p class="muted" style="margin:0">Scan this with your authenticator app${r.qr_svg ? '' : ' (or add the key manually)'}:</p>
+      ${r.qr_svg ? `<div class="qr">${r.qr_svg}</div>` : ''}
+      <div class="small muted">Setup key</div><div class="code">${esc(r.secret.replace(/(.{4})/g, '$1 ').trim())}</div>
+      <label class="field">Enter the 6-digit code to confirm<input class="input" id="totpCode" inputmode="numeric" maxlength="6" style="font-size:20px;letter-spacing:.3em;font-family:var(--mono)"></label>
+      <div><button class="btn primary" onclick="confirmTotp()">Turn on</button></div>`;
+    $('#totpCode').focus();
+  } catch (e) { toast(e.message, 1); }
+}
+async function confirmTotp() { try { await api('/api/security/totp/confirm', { method: 'POST', json: { code: val('totpCode') } }); toast('Two-factor is on'); VIEWS.settings(); } catch (e) { toast(e.message, 1); } }
+async function disableTotp() { try { await api('/api/security/totp/disable', { method: 'POST', json: { current_password: val('curPw2') } }); toast('Two-factor turned off'); VIEWS.settings(); } catch (e) { toast(e.message, 1); } }
+async function saveLan() { try { await api('/api/security/lan', { method: 'POST', json: { enabled: $('#lanOn').checked, networks: val('lanNets'), current_password: val('curPw3') } }); toast('Saved'); await loadBoot(); VIEWS.settings(); } catch (e) { toast(e.message, 1); } }
+async function logout() { await api('/api/logout', { method: 'POST' }); location.href = '/login'; }
+function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch (e) { } VIEWS.settings(); }
+async function doImport() {
+  const f = $('#xlsx').files[0]; if (!f) return toast('Choose a file first', 1);
+  if (!confirm('Replace all current data with this spreadsheet?')) return;
+  const fd = new FormData(); fd.append('file', f);
+  $('#impResult').textContent = 'Importing…';
+  try {
+    const r = await api('/api/import', { method: 'POST', body: fd });
+    $('#impResult').innerHTML = `Imported <b>${r.transactions.toLocaleString()}</b> transactions from ${r.sheets.length} sheets (${r.sheets.map(s => esc(s.title)).join(', ')}) into ${r.accounts} accounts and ${r.categories} categories.${r.dates_fixed ? ` Fixed ${r.dates_fixed} dates with a mistyped year.` : ''}`;
+    await loadBoot(); toast('Import complete');
+  } catch (e) { $('#impResult').textContent = e.message; toast(e.message, 1); }
+}
+
+/* ---------------------------------------------------------------- add / edit transaction */
+let TX = null;
+async function openTx(id) {
+  if (!S.boot) await loadBoot();
+  const accts = S.boot.accounts;
+  TX = { id: id || null, mode: 'expense', date: today(), amount: '', account_id: S.boot.default_account_id || (accts.find(a => !a.archived) || {}).id, to_id: '', category: '', description: '', details: '', repeat: '', rows: [] };
+  if (id) {
+    const t = await api('/api/transactions/' + id);
+    Object.assign(TX, { date: t.date, category: t.category === 'Uncategorised' ? '' : t.category, description: t.description, details: t.details, repeat: t.repeat });
+    const e = t.entries;
+    if (e.length === 1) { TX.mode = e[0].amount < 0 ? 'expense' : 'income'; TX.amount = Math.abs(e[0].amount); TX.account_id = e[0].account_id; }
+    else if (e.length === 2 && Math.abs(e[0].amount + e[1].amount) < 0.005) {
+      TX.mode = 'transfer'; const from = e.find(x => x.amount < 0); const to = e.find(x => x.amount > 0);
+      TX.amount = Math.abs(from.amount); TX.account_id = from.account_id; TX.to_id = to.account_id;
+    } else { TX.mode = 'split'; TX.rows = e.map(x => ({ account_id: x.account_id, amount: x.amount })); }
+  }
+  $('#txTitle').textContent = id ? 'Edit transaction' : 'Add transaction';
+  $('#txDelete').style.display = id ? '' : 'none';
+  renderTxForm();
+  $('#txModal').classList.add('open');
+  setTimeout(() => { const a = $('#txAmount'); if (a) a.focus(); }, 30);
+}
+function acctOptions(sel) {
+  return S.boot.accounts.filter(a => !a.archived || a.id === sel).map(a => `<option value="${a.id}" ${a.id === +sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+}
+function renderTxForm() {
+  const t = TX;
+  const modes = [['expense', 'Expense'], ['income', 'Income'], ['transfer', 'Transfer'], ['split', 'Split']];
+  $('#txBody').innerHTML = `
+    <div class="seg" style="justify-self:start">${modes.map(([k, n]) => `<button class="${t.mode === k ? 'on' : ''}" onclick="txMode('${k}')">${n}</button>`).join('')}</div>
+    ${t.mode !== 'split' ? `<input class="input amount-input" id="txAmount" inputmode="decimal" placeholder="0.00" value="${t.amount}">` : ''}
+    <div class="grid g-2">
+      <label class="field">Date<input class="input" type="date" id="txDate" value="${t.date}"></label>
+      ${t.mode === 'split' ? '' : `<label class="field">${t.mode === 'transfer' ? 'From account' : 'Account'}<select class="input" id="txAcct">${acctOptions(t.account_id)}</select></label>`}
+      ${t.mode === 'transfer' ? `<label class="field">To account<select class="input" id="txTo"><option value="">Choose…</option>${acctOptions(t.to_id)}</select></label>` : ''}
+      <label class="field">Category<input class="input" id="txCat" list="dlCategories" value="${esc(t.category)}" placeholder="${t.mode === 'transfer' ? 'Transfer' : 'e.g. Food'}"></label>
+    </div>
+    ${t.mode === 'split' ? `<div class="grid" id="splitRows">${t.rows.map((r, i) => `<div class="split-row"><select class="input" data-i="${i}" data-f="account_id">${acctOptions(r.account_id)}</select>
+      <input class="input amount" data-i="${i}" data-f="amount" value="${r.amount}" placeholder="-0.00"><button class="btn ghost icon" onclick="TX.rows.splice(${i},1);syncTx(true)">✕</button></div>`).join('')}
+      <div><button class="btn small" onclick="syncTx();TX.rows.push({account_id:TX.account_id,amount:''});renderTxForm()">+ Add account line</button>
+      <span class="small muted" style="margin-left:8px">Negative = money out, positive = money in</span></div></div>` : ''}
+    <label class="field">Description<input class="input" id="txDesc" list="dlDescriptions" value="${esc(t.description)}" placeholder="e.g. Tesco, AIB, Zooplus"></label>
+    <div class="grid g-2">
+      <label class="field">More details<input class="input" id="txDet" value="${esc(t.details)}"></label>
+      <label class="field">Repeats<select class="input" id="txRep">${['', 'Weekly', 'Monthly', 'Quarterly', 'Annual'].map(r => `<option value="${r}" ${r === t.repeat ? 'selected' : ''}>${r || 'Does not repeat'}</option>`).join('')}${t.repeat && !['Weekly', 'Monthly', 'Quarterly', 'Annual'].includes(t.repeat) ? `<option selected>${esc(t.repeat)}</option>` : ''}</select></label>
+    </div>`;
+  $('#txBody').querySelectorAll('input').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter' && i.id !== 'txCat' && i.id !== 'txDesc') saveTx(); }));
+}
+function syncTx(rerender) {
+  const t = TX, g = id => $('#' + id);
+  if (g('txAmount')) t.amount = g('txAmount').value;
+  if (g('txDate')) t.date = g('txDate').value;
+  if (g('txAcct')) t.account_id = +g('txAcct').value;
+  if (g('txTo')) t.to_id = +g('txTo').value;
+  t.category = g('txCat').value; t.description = g('txDesc').value; t.details = g('txDet').value; t.repeat = g('txRep').value;
+  document.querySelectorAll('#splitRows [data-i]').forEach(i => { t.rows[+i.dataset.i][i.dataset.f] = i.dataset.f === 'account_id' ? +i.value : i.value; });
+  if (rerender) renderTxForm();
+}
+function txMode(m) {
+  syncTx(); const t = TX;
+  if (m === 'split' && t.mode !== 'split') {
+    const a = parseFloat(String(t.amount).replace(',', '.')) || 0;
+    t.rows = t.mode === 'transfer' ? [{ account_id: t.account_id, amount: -a }, { account_id: t.to_id || t.account_id, amount: a }]
+      : [{ account_id: t.account_id, amount: t.mode === 'expense' ? -a : a }];
+  }
+  if (m !== 'split' && t.mode === 'split' && t.rows.length) { t.amount = Math.abs(t.rows[0].amount) || ''; t.account_id = t.rows[0].account_id; }
+  t.mode = m; renderTxForm();
+}
+function closeTx() { $('#txModal').classList.remove('open'); TX = null; }
+async function saveTx() {
+  syncTx(); const t = TX;
+  const amt = Math.abs(parseFloat(String(t.amount).replace(',', '.')));
+  let entries;
+  if (t.mode === 'split') entries = t.rows.map(r => ({ account_id: r.account_id, amount: parseFloat(String(r.amount).replace(',', '.')) }));
+  else {
+    if (!amt) return toast('Enter an amount', 1);
+    if (t.mode === 'expense') entries = [{ account_id: t.account_id, amount: -amt }];
+    else if (t.mode === 'income') entries = [{ account_id: t.account_id, amount: amt }];
+    else {
+      if (!t.to_id || t.to_id === t.account_id) return toast('Choose a different "to" account', 1);
+      entries = [{ account_id: t.account_id, amount: -amt }, { account_id: t.to_id, amount: amt }];
+    }
+  }
+  const body = { date: t.date, category: t.category || (t.mode === 'transfer' ? 'Transfer' : ''), description: t.description, details: t.details, repeat: t.repeat, entries };
+  try {
+    await api(t.id ? '/api/transactions/' + t.id : '/api/transactions', { method: t.id ? 'PUT' : 'POST', json: body });
+    toast(t.id ? 'Saved' : 'Added'); closeTx(); await loadBoot(); route();
+  } catch (e) { toast(e.message, 1); }
+}
+async function deleteTx() {
+  if (!TX || !TX.id || !confirm('Delete this transaction?')) return;
+  await api('/api/transactions/' + TX.id, { method: 'DELETE' }); toast('Deleted'); closeTx(); await loadBoot(); route();
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && TX) closeTx();
+  if (e.key.toLowerCase() === 'n' && !TX && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openTx(); }
+});
+
+/* ---------------------------------------------------------------- start */
+loadBoot().then(route);

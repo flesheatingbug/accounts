@@ -1,0 +1,866 @@
+import csv
+import datetime as dt
+import io
+import ipaddress
+import os
+import secrets
+import sqlite3
+import tempfile
+import time
+from collections import defaultdict
+from functools import wraps
+
+from flask import (Flask, abort, jsonify, redirect, request, send_file,
+                   send_from_directory, session)
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from . import db, importer, totp
+
+STATIC = os.path.join(os.path.dirname(__file__), "static")
+DEFAULT_LAN = "192.168.0.0/16, 10.0.0.0/8, 127.0.0.1/32"
+FREQ_PER_MONTH = {"Weekly": 52 / 12, "Monthly": 1, "Quarterly": 1 / 3, "Annual": 1 / 12, "Yearly": 1 / 12}
+FREQ_DAYS = {"Weekly": 7, "Monthly": 30.44, "Quarterly": 91.3, "Annual": 365.25, "Yearly": 365.25}
+
+app = Flask(__name__, static_folder=None)
+
+
+def _secret_key():
+    os.makedirs(db.DATA_DIR, exist_ok=True)
+    path = os.path.join(db.DATA_DIR, "secret.key")
+    if not os.path.exists(path):
+        with open(path, "w") as f:
+            f.write(secrets.token_hex(32))
+        os.chmod(path, 0o600)
+    return open(path).read().strip()
+
+
+app.config.update(
+    SECRET_KEY=os.environ.get("SECRET_KEY") or _secret_key(),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "0") == "1",
+    PERMANENT_SESSION_LIFETIME=dt.timedelta(days=30),
+    MAX_CONTENT_LENGTH=50 * 1024 * 1024,
+)
+db.init()
+
+
+# ---------------------------------------------------------------- auth helpers
+def _nets(text):
+    out = []
+    for part in (text or "").replace(";", ",").split(","):
+        part = part.strip()
+        if part:
+            try:
+                out.append(ipaddress.ip_network(part, strict=False))
+            except ValueError:
+                pass
+    return out
+
+
+TRUSTED_PROXIES = _nets(os.environ.get("TRUSTED_PROXIES", ""))
+
+
+def client_ip():
+    """Real client IP. X-Forwarded-For is only honoured when the direct peer is a trusted proxy."""
+    peer = request.remote_addr or ""
+    try:
+        ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer
+    if TRUSTED_PROXIES and any(ip in n for n in TRUSTED_PROXIES):
+        hops = [h.strip() for h in request.headers.get("X-Forwarded-For", "").split(",") if h.strip()]
+        for hop in reversed(hops):
+            try:
+                hip = ipaddress.ip_address(hop)
+            except ValueError:
+                break
+            if not any(hip in n for n in TRUSTED_PROXIES):
+                return str(hip)
+    if ip.version == 6 and ip.ipv4_mapped:
+        return str(ip.ipv4_mapped)
+    return str(ip)
+
+
+def is_local():
+    try:
+        ip = ipaddress.ip_address(client_ip())
+    except ValueError:
+        return False
+    return any(ip in n for n in _nets(db.setting("lan_networks", DEFAULT_LAN)))
+
+
+def password_set():
+    return bool(db.setting("password_hash"))
+
+
+def auth_state():
+    if not password_set():
+        return "open"
+    if session.get("auth") and session.get("pw_ver") == db.setting("pw_ver", "0"):
+        return "session"
+    if db.setting("lan_bypass", "0") == "1" and is_local():
+        return "lan"
+    return None
+
+
+def require_auth(fn):
+    @wraps(fn)
+    def wrapper(*a, **kw):
+        if not auth_state():
+            if request.path.startswith("/api/"):
+                return jsonify(error="unauthorised"), 401
+            return redirect("/login")
+        if request.method not in ("GET", "HEAD") and request.headers.get("X-Requested-With") != "accounts":
+            return jsonify(error="missing request header"), 400  # blocks cross-site form posts
+        return fn(*a, **kw)
+    return wrapper
+
+
+_fails = defaultdict(list)
+
+
+def _rate_limited(ip):
+    now = time.time()
+    _fails[ip] = [t for t in _fails[ip] if now - t < 600]
+    return len(_fails[ip]) >= 8
+
+
+def _check_current_password(data):
+    if not password_set():
+        return True
+    return check_password_hash(db.setting("password_hash"), data.get("current_password") or "")
+
+
+# ---------------------------------------------------------------- pages
+@app.get("/")
+@require_auth
+def index():
+    return send_from_directory(STATIC, "index.html")
+
+
+@app.get("/static/<path:p>")
+def static_files(p):
+    return send_from_directory(STATIC, p)
+
+
+@app.get("/login")
+def login_page():
+    if auth_state():
+        return redirect("/")
+    return send_from_directory(STATIC, "login.html")
+
+
+@app.post("/api/login")
+def login():
+    ip = client_ip()
+    if _rate_limited(ip):
+        return jsonify(error="Too many attempts. Try again in a few minutes."), 429
+    data = request.get_json(silent=True) or {}
+    ok = password_set() and check_password_hash(db.setting("password_hash"), data.get("password") or "")
+    if ok and db.setting("totp_enabled") == "1":
+        if not data.get("code"):
+            return jsonify(need_code=True), 200
+        counter = totp.verify(db.setting("totp_secret"), data.get("code"), int(db.setting("totp_last", "-1")))
+        if counter is None:
+            ok = False
+        else:
+            db.set_setting("totp_last", counter)
+    if not ok:
+        _fails[ip].append(time.time())
+        return jsonify(error="Incorrect password or code."), 401
+    _fails.pop(ip, None)
+    session.clear()
+    session["auth"] = True
+    session["pw_ver"] = db.setting("pw_ver", "0")
+    session.permanent = bool(data.get("remember"))
+    return jsonify(ok=True)
+
+
+@app.post("/api/logout")
+def logout():
+    session.clear()
+    return jsonify(ok=True)
+
+
+@app.get("/api/login-info")
+def login_info():
+    return jsonify(totp=db.setting("totp_enabled") == "1", password=password_set())
+
+
+# ---------------------------------------------------------------- security settings
+@app.get("/api/security")
+@require_auth
+def security_get():
+    return jsonify(
+        password_set=password_set(),
+        totp_enabled=db.setting("totp_enabled") == "1",
+        lan_bypass=db.setting("lan_bypass", "0") == "1",
+        lan_networks=db.setting("lan_networks", DEFAULT_LAN),
+        client_ip=client_ip(),
+        client_is_local=is_local(),
+        access=auth_state(),
+        trusted_proxies=os.environ.get("TRUSTED_PROXIES", ""),
+    )
+
+
+@app.post("/api/security/password")
+@require_auth
+def security_password():
+    data = request.get_json(silent=True) or {}
+    if not _check_current_password(data):
+        return jsonify(error="Current password is wrong."), 403
+    new = data.get("new_password") or ""
+    if not new:  # remove password entirely
+        for k in ("password_hash", "totp_enabled", "totp_secret", "totp_last"):
+            db.set_setting(k, None)
+        db.set_setting("lan_bypass", "0")
+        return jsonify(ok=True)
+    if len(new) < 8:
+        return jsonify(error="Use at least 8 characters."), 400
+    db.set_setting("password_hash", generate_password_hash(new))
+    db.set_setting("pw_ver", secrets.token_hex(4))  # signs out other sessions
+    session["auth"] = True
+    session["pw_ver"] = db.setting("pw_ver")
+    return jsonify(ok=True)
+
+
+@app.post("/api/security/totp/begin")
+@require_auth
+def totp_begin():
+    data = request.get_json(silent=True) or {}
+    if not password_set():
+        return jsonify(error="Set a password first."), 400
+    if not _check_current_password(data):
+        return jsonify(error="Current password is wrong."), 403
+    secret = totp.new_secret()
+    session["totp_pending"] = secret
+    u = totp.uri(secret, "owner", "Accounts")
+    return jsonify(secret=secret, uri=u, qr_svg=totp.qr_svg(u))
+
+
+@app.post("/api/security/totp/confirm")
+@require_auth
+def totp_confirm():
+    data = request.get_json(silent=True) or {}
+    secret = session.get("totp_pending")
+    if not secret:
+        return jsonify(error="Start setup again."), 400
+    counter = totp.verify(secret, data.get("code"))
+    if counter is None:
+        return jsonify(error="That code didn't match. Check the time on your phone and try again."), 400
+    db.set_setting("totp_secret", secret)
+    db.set_setting("totp_enabled", "1")
+    db.set_setting("totp_last", counter)
+    session.pop("totp_pending", None)
+    return jsonify(ok=True)
+
+
+@app.post("/api/security/totp/disable")
+@require_auth
+def totp_disable():
+    data = request.get_json(silent=True) or {}
+    if not _check_current_password(data):
+        return jsonify(error="Current password is wrong."), 403
+    for k in ("totp_enabled", "totp_secret", "totp_last"):
+        db.set_setting(k, None)
+    return jsonify(ok=True)
+
+
+@app.post("/api/security/lan")
+@require_auth
+def security_lan():
+    data = request.get_json(silent=True) or {}
+    if not _check_current_password(data):
+        return jsonify(error="Current password is wrong."), 403
+    networks = data.get("networks", DEFAULT_LAN)
+    parsed = _nets(networks)
+    if any(n.prefixlen == 0 for n in parsed):
+        return jsonify(error="0.0.0.0/0 would let the whole internet in."), 400
+    if not parsed:
+        return jsonify(error="Enter at least one network, e.g. 192.168.1.0/24"), 400
+    db.set_setting("lan_networks", ", ".join(str(n) for n in parsed))
+    db.set_setting("lan_bypass", "1" if data.get("enabled") else "0")
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- data helpers
+def con():
+    return db.get()
+
+
+def balances():
+    rows = con().execute("""
+        SELECT a.*, COALESCE(SUM(e.amount), 0) AS computed, COUNT(e.id) AS n
+        FROM accounts a LEFT JOIN entries e ON e.account_id = a.id
+        GROUP BY a.id ORDER BY a.archived, a.sort, a.name""").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["computed"] = round(d["computed"], 2)
+        d["balance"] = round(d["manual_value"] if d["manual_value"] is not None else d["computed"], 2)
+        out.append(d)
+    return out
+
+
+def totals(accts):
+    assets = sum(a["balance"] for a in accts if a["type"] != "liability")
+    liab = sum(abs(a["balance"]) for a in accts if a["type"] == "liability")
+    return {"assets": round(assets, 2), "liabilities": round(liab, 2), "net_worth": round(assets - liab, 2)}
+
+
+def tx_nets(where="1=1", params=()):
+    """Per-transaction net amounts for non-system, non-transfer categories."""
+    return con().execute(f"""
+        SELECT t.id, t.date, t.description, t.repeat, c.name AS category, c.id AS category_id,
+               SUM(e.amount) AS net
+        FROM transactions t JOIN entries e ON e.tx_id = t.id
+        LEFT JOIN categories c ON c.id = t.category_id
+        WHERE COALESCE(c.kind, 'normal') = 'normal' AND {where}
+        GROUP BY t.id""", params).fetchall()
+
+
+def _tx_rows(sql_where, params, limit=None, offset=0):
+    q = f"""SELECT t.*, c.name AS category, c.kind AS category_kind
+            FROM transactions t LEFT JOIN categories c ON c.id = t.category_id
+            WHERE {sql_where} ORDER BY t.date DESC, t.id DESC"""
+    if limit:
+        q += f" LIMIT {int(limit)} OFFSET {int(offset)}"
+    rows = [dict(r) for r in con().execute(q, params)]
+    if rows:
+        ids = [r["id"] for r in rows]
+        ents = defaultdict(list)
+        for e in con().execute(
+                f"SELECT e.tx_id, e.account_id, e.amount, a.name AS account FROM entries e "
+                f"JOIN accounts a ON a.id=e.account_id WHERE e.tx_id IN ({','.join('?' * len(ids))})", ids):
+            ents[e["tx_id"]].append({"account_id": e["account_id"], "account": e["account"],
+                                     "amount": round(e["amount"], 2)})
+        for r in rows:
+            r["entries"] = ents[r["id"]]
+            r["net"] = round(sum(e["amount"] for e in r["entries"]), 2)
+    return rows
+
+
+def _filters():
+    a = request.args
+    where, params = ["1=1"], []
+    if a.get("year"):
+        where.append("substr(t.date,1,4)=?"); params.append(a["year"])
+    if a.get("month"):
+        where.append("substr(t.date,1,7)=?"); params.append(a["month"])
+    if a.get("from"):
+        where.append("t.date>=?"); params.append(a["from"])
+    if a.get("to"):
+        where.append("t.date<=?"); params.append(a["to"])
+    if a.get("category_id"):
+        where.append("t.category_id=?"); params.append(int(a["category_id"]))
+    if a.get("account_id"):
+        where.append("EXISTS(SELECT 1 FROM entries x WHERE x.tx_id=t.id AND x.account_id=?)")
+        params.append(int(a["account_id"]))
+    if a.get("repeat"):
+        where.append("t.repeat != ''")
+    if a.get("q"):
+        like = f"%{a['q']}%"
+        where.append("(t.description LIKE ? OR t.details LIKE ? OR c.name LIKE ?)")
+        params += [like, like, like]
+    return " AND ".join(where), params
+
+
+# ---------------------------------------------------------------- API: core
+@app.get("/api/bootstrap")
+@require_auth
+def bootstrap():
+    accts = balances()
+    cats = [dict(r) for r in con().execute("""
+        SELECT c.*, COUNT(t.id) AS n, MAX(t.date) AS last_used FROM categories c
+        LEFT JOIN transactions t ON t.category_id=c.id GROUP BY c.id ORDER BY c.name COLLATE NOCASE""")]
+    years = [r[0] for r in con().execute("SELECT DISTINCT substr(date,1,4) FROM transactions ORDER BY 1 DESC")]
+    descs = [r[0] for r in con().execute("""SELECT description FROM transactions WHERE description != ''
+        GROUP BY description COLLATE NOCASE ORDER BY MAX(date) DESC LIMIT 400""")]
+    fav = con().execute("""SELECT e.account_id FROM entries e JOIN transactions t ON t.id=e.tx_id
+        JOIN accounts a ON a.id=e.account_id WHERE a.archived=0 AND t.date >= date('now','-120 days')
+        GROUP BY e.account_id ORDER BY COUNT(*) DESC LIMIT 1""").fetchone()
+    return jsonify(accounts=accts, totals=totals(accts), default_account_id=fav[0] if fav else None, categories=cats, years=years,
+                   descriptions=descs, access=auth_state(), password_set=password_set(),
+                   currency=os.environ.get("CURRENCY", "EUR"), locale=os.environ.get("LOCALE", "en-IE"))
+
+
+@app.get("/api/transactions")
+@require_auth
+def list_transactions():
+    where, params = _filters()
+    limit = min(int(request.args.get("limit", 200)), 5000)
+    offset = int(request.args.get("offset", 0))
+    rows = _tx_rows(where, params, limit, offset)
+    total = con().execute(f"SELECT COUNT(*) FROM transactions t LEFT JOIN categories c ON c.id=t.category_id "
+                          f"WHERE {where}", params).fetchone()[0]
+    s = con().execute(f"""SELECT COALESCE(SUM(e.amount),0) FROM entries e JOIN transactions t ON t.id=e.tx_id
+        LEFT JOIN categories c ON c.id=t.category_id WHERE {where}""", params).fetchone()[0]
+    return jsonify(rows=rows, total=total, sum=round(s, 2))
+
+
+def _validate_tx(data):
+    try:
+        d = dt.date.fromisoformat(str(data.get("date", ""))[:10])
+    except ValueError:
+        abort(400, "Invalid date")
+    entries = []
+    for e in data.get("entries") or []:
+        try:
+            amt = round(float(e.get("amount")), 2)
+            aid = int(e.get("account_id"))
+        except (TypeError, ValueError):
+            continue
+        if amt == 0:
+            continue
+        if not con().execute("SELECT 1 FROM accounts WHERE id=?", (aid,)).fetchone():
+            abort(400, "Unknown account")
+        entries.append((aid, amt))
+    if not entries:
+        abort(400, "Enter at least one amount")
+    repeat = (data.get("repeat") or "").strip().capitalize()
+    if repeat and repeat not in FREQ_PER_MONTH:
+        abort(400, "Repeat must be Weekly, Monthly, Quarterly or Annual")
+    cat = db.category_id(con(), data.get("category") or "Uncategorised")
+    return d.isoformat(), cat, (data.get("description") or "").strip(), (data.get("details") or "").strip(), repeat, entries
+
+
+@app.errorhandler(400)
+def bad_request(e):
+    return jsonify(error=getattr(e, "description", "Bad request")), 400
+
+
+@app.post("/api/transactions")
+@require_auth
+def create_transaction():
+    date, cat, desc, det, rep, entries = _validate_tx(request.get_json(silent=True) or {})
+    c = con()
+    cur = c.execute("INSERT INTO transactions(date, category_id, description, details, repeat) VALUES (?,?,?,?,?)",
+                    (date, cat, desc, det, rep))
+    c.executemany("INSERT INTO entries(tx_id, account_id, amount) VALUES (?,?,?)",
+                  [(cur.lastrowid, a, m) for a, m in entries])
+    c.commit()
+    return jsonify(ok=True, id=cur.lastrowid)
+
+
+@app.get("/api/transactions/<int:tid>")
+@require_auth
+def get_transaction(tid):
+    rows = _tx_rows("t.id=?", (tid,))
+    if not rows:
+        abort(404)
+    return jsonify(rows[0])
+
+
+@app.put("/api/transactions/<int:tid>")
+@require_auth
+def update_transaction(tid):
+    date, cat, desc, det, rep, entries = _validate_tx(request.get_json(silent=True) or {})
+    c = con()
+    if not c.execute("SELECT 1 FROM transactions WHERE id=?", (tid,)).fetchone():
+        abort(404)
+    c.execute("UPDATE transactions SET date=?, category_id=?, description=?, details=?, repeat=? WHERE id=?",
+              (date, cat, desc, det, rep, tid))
+    c.execute("DELETE FROM entries WHERE tx_id=?", (tid,))
+    c.executemany("INSERT INTO entries(tx_id, account_id, amount) VALUES (?,?,?)", [(tid, a, m) for a, m in entries])
+    c.commit()
+    return jsonify(ok=True)
+
+
+@app.delete("/api/transactions/<int:tid>")
+@require_auth
+def delete_transaction(tid):
+    c = con()
+    c.execute("DELETE FROM entries WHERE tx_id=?", (tid,))
+    c.execute("DELETE FROM transactions WHERE id=?", (tid,))
+    c.commit()
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- API: accounts & categories
+@app.post("/api/accounts")
+@require_auth
+def create_account():
+    d = request.get_json(silent=True) or {}
+    name = (d.get("name") or "").strip()
+    if not name:
+        abort(400, "Name required")
+    c = con()
+    if c.execute("SELECT 1 FROM accounts WHERE name=? COLLATE NOCASE", (name,)).fetchone():
+        abort(400, "An account with that name exists")
+    aid = db.account_id(c, name, d.get("type") or "bank")
+    _update_account(aid, d)
+    return jsonify(ok=True, id=aid)
+
+
+def _update_account(aid, d):
+    c = con()
+    if "name" in d and d["name"].strip():
+        c.execute("UPDATE accounts SET name=? WHERE id=?", (d["name"].strip(), aid))
+    if d.get("type") in ("bank", "investment", "liability"):
+        c.execute("UPDATE accounts SET type=? WHERE id=?", (d["type"], aid))
+    if "manual_value" in d:
+        mv = d["manual_value"]
+        mv = None if mv in (None, "") else float(mv)
+        c.execute("UPDATE accounts SET manual_value=? WHERE id=?", (mv, aid))
+    if "archived" in d:
+        c.execute("UPDATE accounts SET archived=? WHERE id=?", (1 if d["archived"] else 0, aid))
+    if "opening_balance" in d and d["opening_balance"] not in (None, "", 0, "0"):
+        cat = db.category_id(c, "Opening Balance", "system")
+        cur = c.execute("INSERT INTO transactions(date, category_id, description) VALUES (?,?,?)",
+                        (dt.date.today().isoformat(), cat, "Opening balance"))
+        c.execute("INSERT INTO entries(tx_id, account_id, amount) VALUES (?,?,?)",
+                  (cur.lastrowid, aid, float(d["opening_balance"])))
+    c.commit()
+
+
+@app.put("/api/accounts/<int:aid>")
+@require_auth
+def update_account(aid):
+    try:
+        _update_account(aid, request.get_json(silent=True) or {})
+    except sqlite3.IntegrityError:
+        abort(400, "An account with that name exists")
+    return jsonify(ok=True)
+
+
+@app.delete("/api/accounts/<int:aid>")
+@require_auth
+def delete_account(aid):
+    c = con()
+    if c.execute("SELECT 1 FROM entries WHERE account_id=? LIMIT 1", (aid,)).fetchone():
+        abort(400, "This account has transactions - archive it instead")
+    c.execute("DELETE FROM accounts WHERE id=?", (aid,))
+    c.commit()
+    return jsonify(ok=True)
+
+
+@app.post("/api/categories")
+@require_auth
+def create_category():
+    d = request.get_json(silent=True) or {}
+    cid = db.category_id(con(), d.get("name"), d.get("kind") if d.get("kind") in ("normal", "transfer") else None)
+    con().commit()
+    return jsonify(ok=True, id=cid)
+
+
+@app.put("/api/categories/<int:cid>")
+@require_auth
+def update_category(cid):
+    d = request.get_json(silent=True) or {}
+    c = con()
+    row = c.execute("SELECT * FROM categories WHERE id=?", (cid,)).fetchone()
+    if not row:
+        abort(404)
+    name = (d.get("name") or "").strip()
+    if name and name.lower() != row["name"].lower():
+        other = c.execute("SELECT id FROM categories WHERE name=? COLLATE NOCASE", (name,)).fetchone()
+        if other:  # merge into the existing category
+            c.execute("UPDATE transactions SET category_id=? WHERE category_id=?", (other["id"], cid))
+            c.execute("DELETE FROM categories WHERE id=?", (cid,))
+            c.commit()
+            return jsonify(ok=True, merged_into=other["id"])
+    if name:
+        c.execute("UPDATE categories SET name=? WHERE id=?", (name, cid))
+    if row["kind"] != "system" and d.get("kind") in ("normal", "transfer"):
+        c.execute("UPDATE categories SET kind=? WHERE id=?", (d["kind"], cid))
+    if "budget" in d:
+        b = d["budget"]
+        c.execute("UPDATE categories SET budget=? WHERE id=?", (None if b in (None, "") else abs(float(b)), cid))
+    c.commit()
+    return jsonify(ok=True)
+
+
+@app.delete("/api/categories/<int:cid>")
+@require_auth
+def delete_category(cid):
+    c = con()
+    row = c.execute("SELECT kind FROM categories WHERE id=?", (cid,)).fetchone()
+    if not row or row["kind"] == "system":
+        abort(400, "Can't delete this category")
+    unc = db.category_id(c, "Uncategorised")
+    c.execute("UPDATE transactions SET category_id=? WHERE category_id=?", (unc, cid))
+    c.execute("DELETE FROM categories WHERE id=?", (cid,))
+    c.commit()
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- API: analysis
+def _month_list(year):
+    return [f"{year}-{m:02d}" for m in range(1, 13)]
+
+
+@app.get("/api/dashboard")
+@require_auth
+def dashboard():
+    today = dt.date.today()
+    this_m = today.strftime("%Y-%m")
+    prev_m = (today.replace(day=1) - dt.timedelta(days=1)).strftime("%Y-%m")
+    since = (today.replace(day=1) - dt.timedelta(days=365)).replace(day=1).isoformat()
+    months = defaultdict(lambda: {"income": 0.0, "spending": 0.0})
+    for r in tx_nets("t.date >= ?", (since,)):
+        m = r["date"][:7]
+        if r["net"] > 0:
+            months[m]["income"] += r["net"]
+        else:
+            months[m]["spending"] += -r["net"]
+    keys = []
+    d = dt.date.fromisoformat(since)
+    while d.strftime("%Y-%m") <= this_m:
+        keys.append(d.strftime("%Y-%m"))
+        d = (d.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+    series = [{"month": k, "income": round(months[k]["income"], 2), "spending": round(months[k]["spending"], 2)}
+              for k in keys[-12:]]
+    accts = balances()
+    ytd = [r["net"] for r in tx_nets("substr(t.date,1,4)=?", (str(today.year),))]
+    return jsonify(
+        totals=totals(accts), accounts=[a for a in accts if not a["archived"]], months=series,
+        this_month=series[-1] if series else None,
+        prev_month=next((s for s in series if s["month"] == prev_m), None),
+        ytd={"income": round(sum(x for x in ytd if x > 0), 2), "spending": round(-sum(x for x in ytd if x < 0), 2)},
+        networth=_networth_series(),
+        recent=_tx_rows("1=1", (), 8),
+        recurring=_recurring()["monthly_total"],
+    )
+
+
+def _networth_series():
+    rows = con().execute("""SELECT substr(t.date,1,7) AS m, SUM(e.amount) AS s FROM entries e
+        JOIN transactions t ON t.id=e.tx_id JOIN accounts a ON a.id=e.account_id
+        WHERE a.type != 'liability' GROUP BY m ORDER BY m""").fetchall()
+    out, run = [], 0.0
+    for r in rows:
+        run += r["s"]
+        out.append({"month": r["m"], "value": round(run, 2)})
+    return out
+
+
+@app.get("/api/analysis")
+@require_auth
+def analysis():
+    years = [r[0] for r in con().execute("SELECT DISTINCT substr(date,1,4) FROM transactions ORDER BY 1")]
+    year = request.args.get("year") or (years[-1] if years else str(dt.date.today().year))
+    prev = str(int(year) - 1)
+    budgets = {r["name"]: r["budget"] for r in con().execute("SELECT name, budget FROM categories")}
+
+    months = {m: {"income": 0.0, "spending": 0.0} for m in _month_list(year)}
+    cats = defaultdict(lambda: {"total": 0.0, "prev": 0.0, "count": 0, "months": defaultdict(float)})
+    payees = defaultdict(lambda: {"total": 0.0, "count": 0})
+    by_year = defaultdict(lambda: {"income": 0.0, "spending": 0.0})
+    weekday = [0.0] * 7
+
+    for r in tx_nets():
+        y, m = r["date"][:4], r["date"][:7]
+        if r["net"] > 0:
+            by_year[y]["income"] += r["net"]
+        else:
+            by_year[y]["spending"] -= r["net"]
+        if y == year:
+            if r["net"] > 0:
+                months[m]["income"] += r["net"]
+            else:
+                months[m]["spending"] -= r["net"]
+                weekday[dt.date.fromisoformat(r["date"]).weekday()] -= r["net"]
+                key = (r["description"] or "").strip()
+                if key:
+                    payees[key]["total"] -= r["net"]
+                    payees[key]["count"] += 1
+            c = cats[r["category"]]
+            c["total"] += r["net"]
+            c["count"] += 1
+            c["months"][m] += r["net"]
+        elif y == prev:
+            cats[r["category"]]["prev"] += r["net"]
+
+    today = dt.date.today()
+    n_months = 12 if int(year) < today.year else max(today.month, 1)
+    cat_list = []
+    for name, c in cats.items():
+        if c["count"] == 0:
+            continue
+        cat_list.append({
+            "category": name, "total": round(c["total"], 2), "prev": round(c["prev"], 2),
+            "count": c["count"], "avg_month": round(c["total"] / n_months, 2), "budget": budgets.get(name),
+            "months": [round(c["months"].get(m, 0), 2) for m in _month_list(year)],
+        })
+    cat_list.sort(key=lambda x: x["total"])
+    inc = sum(v["income"] for v in months.values())
+    spend = sum(v["spending"] for v in months.values())
+    return jsonify(
+        year=year, years=years[::-1],
+        summary={"income": round(inc, 2), "spending": round(spend, 2), "net": round(inc - spend, 2),
+                 "savings_rate": round((inc - spend) / inc * 100, 1) if inc else None,
+                 "avg_spend_month": round(spend / n_months, 2), "months_counted": n_months,
+                 "prev": {k: round(v, 2) for k, v in by_year.get(prev, {"income": 0, "spending": 0}).items()}},
+        months=[{"month": m, "income": round(v["income"], 2), "spending": round(v["spending"], 2)}
+                for m, v in months.items()],
+        categories=cat_list,
+        payees=sorted([{"name": k, **{kk: round(vv, 2) for kk, vv in v.items()}} for k, v in payees.items()],
+                      key=lambda x: -x["total"])[:15],
+        years_summary=[{"year": y, "income": round(v["income"], 2), "spending": round(v["spending"], 2),
+                        "net": round(v["income"] - v["spending"], 2)} for y, v in sorted(by_year.items())],
+        weekday=[round(x, 2) for x in weekday],
+        networth=_networth_series(),
+    )
+
+
+@app.get("/api/monthly")
+@require_auth
+def monthly():
+    month = request.args.get("month") or dt.date.today().strftime("%Y-%m")
+    try:
+        first = dt.date.fromisoformat(month + "-01")
+    except ValueError:
+        abort(400, "month must be YYYY-MM")
+    prev_m = (first - dt.timedelta(days=1)).strftime("%Y-%m")
+    ly_m = f"{first.year - 1}-{first.month:02d}"
+    six_ago = (first - dt.timedelta(days=183)).replace(day=1).isoformat()
+    budgets = {r["name"]: r["budget"] for r in con().execute("SELECT name, budget FROM categories")}
+
+    cur = tx_nets("substr(t.date,1,7)=?", (month,))
+    hist = tx_nets("t.date>=? AND t.date<?", (six_ago, first.isoformat()))
+
+    def split(rows):
+        inc = sum(r["net"] for r in rows if r["net"] > 0)
+        sp = -sum(r["net"] for r in rows if r["net"] < 0)
+        return {"income": round(inc, 2), "spending": round(sp, 2), "net": round(inc - sp, 2)}
+
+    cats = defaultdict(float)
+    for r in cur:
+        cats[r["category"]] += r["net"]
+    hist_cats = defaultdict(float)
+    hist_months = sorted({r["date"][:7] for r in hist})
+    for r in hist:
+        hist_cats[r["category"]] += r["net"]
+    nh = max(len(hist_months), 1)
+    cat_rows = [{"category": k, "total": round(v, 2), "avg": round(hist_cats.get(k, 0) / nh, 2),
+                 "budget": budgets.get(k)} for k, v in cats.items()]
+    for k, v in budgets.items():
+        if v and k not in cats:
+            cat_rows.append({"category": k, "total": 0, "avg": round(hist_cats.get(k, 0) / nh, 2), "budget": v})
+    cat_rows.sort(key=lambda x: x["total"])
+
+    # cumulative daily spending: this month vs average of previous months
+    days = ((first.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - first).days
+    daily = [0.0] * days
+    for r in cur:
+        if r["net"] < 0:
+            daily[int(r["date"][8:10]) - 1] -= r["net"]
+    avg_daily = [0.0] * 31
+    for r in hist:
+        if r["net"] < 0:
+            avg_daily[int(r["date"][8:10]) - 1] -= r["net"] / nh
+    cum, acc = [], 0.0
+    for v in daily:
+        acc += v
+        cum.append(round(acc, 2))
+    cum_avg, acc = [], 0.0
+    for v in avg_daily[:days]:
+        acc += v
+        cum_avg.append(round(acc, 2))
+    today = dt.date.today()
+    if month == today.strftime("%Y-%m"):
+        cum = cum[:today.day]
+
+    return jsonify(
+        month=month, summary=split(cur), prev=split(tx_nets("substr(t.date,1,7)=?", (prev_m,))),
+        last_year=split(tx_nets("substr(t.date,1,7)=?", (ly_m,))), prev_month=prev_m,
+        categories=cat_rows, cumulative=cum, cumulative_avg=cum_avg, history_months=len(hist_months),
+        biggest=sorted([dict(r) for r in cur if r["net"] < 0], key=lambda r: r["net"])[:8],
+        transactions=_tx_rows("substr(t.date,1,7)=?", (month,)),
+    )
+
+
+def _recurring():
+    since = (dt.date.today() - dt.timedelta(days=400)).isoformat()
+    groups = {}
+    for r in tx_nets("t.repeat != '' AND t.date >= ?", (since,)):
+        key = (r["category"], (r["description"] or "").strip().lower(), r["repeat"])
+        g = groups.get(key)
+        if not g or r["date"] > g["last_date"]:
+            groups[key] = {"category": r["category"], "description": (r["description"] or "").strip(),
+                           "repeat": r["repeat"], "last_date": r["date"], "amount": round(r["net"], 2),
+                           "count": (g["count"] if g else 0) + 1}
+        else:
+            g["count"] += 1
+    items = []
+    today = dt.date.today()
+    for g in groups.values():
+        freq = g["repeat"].capitalize()
+        known = freq in FREQ_PER_MONTH
+        per_month = FREQ_PER_MONTH.get(freq, 0)
+        last = dt.date.fromisoformat(g["last_date"])
+        nxt = last + dt.timedelta(days=round(FREQ_DAYS.get(freq, 30.44)))
+        stale = not known or (today - last).days > FREQ_DAYS.get(freq, 30.44) * 2.5
+        items.append({**g, "monthly": round(g["amount"] * per_month, 2), "next_due": nxt.isoformat(),
+                      "stale": stale})
+    items.sort(key=lambda x: x["monthly"])
+    active = [i for i in items if not i["stale"]]
+    return {
+        "items": items,
+        "monthly_total": round(sum(i["monthly"] for i in active if i["monthly"] < 0), 2),
+        "monthly_income": round(sum(i["monthly"] for i in active if i["monthly"] > 0), 2),
+    }
+
+
+@app.get("/api/recurring")
+@require_auth
+def recurring():
+    return jsonify(_recurring())
+
+
+# ---------------------------------------------------------------- import / export
+@app.post("/api/import")
+@require_auth
+def import_xlsx():
+    f = request.files.get("file")
+    if not f or not f.filename.lower().endswith((".xlsx", ".xlsm")):
+        abort(400, "Upload an .xlsx file")
+    _backup_file("pre-import")
+    with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+        f.save(tmp.name)
+        path = tmp.name
+    try:
+        stats = importer.import_workbook(path, con(), replace=True)
+    except Exception as e:  # noqa: BLE001
+        con().rollback()
+        abort(400, f"Import failed: {e}")
+    finally:
+        os.unlink(path)
+    return jsonify(ok=True, **stats)
+
+
+def _backup_file(tag):
+    folder = os.path.join(db.DATA_DIR, "backups")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, f"accounts-{tag}-{dt.datetime.now():%Y%m%d-%H%M%S}.db")
+    dst = sqlite3.connect(path)
+    con().backup(dst)
+    dst.close()
+    return path
+
+
+@app.get("/api/export.csv")
+@require_auth
+def export_csv():
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "date", "category", "description", "details", "repeat", "account", "amount"])
+    for r in con().execute("""SELECT t.id, t.date, c.name, t.description, t.details, t.repeat, a.name, e.amount
+        FROM transactions t JOIN entries e ON e.tx_id=t.id JOIN accounts a ON a.id=e.account_id
+        LEFT JOIN categories c ON c.id=t.category_id ORDER BY t.date, t.id"""):
+        w.writerow(list(r))
+    return send_file(io.BytesIO(buf.getvalue().encode()), mimetype="text/csv", as_attachment=True,
+                     download_name=f"accounts-{dt.date.today()}.csv")
+
+
+@app.get("/api/backup")
+@require_auth
+def backup():
+    path = _backup_file("manual")
+    return send_file(path, as_attachment=True, download_name=os.path.basename(path))
+
+
+@app.get("/healthz")
+def healthz():
+    return "ok"

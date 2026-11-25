@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Accounts</title>
+<script>try{const t=localStorage.getItem('theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  body { display: grid; place-items: center; min-height: 100vh; padding: 16px;
+    background: radial-gradient(1000px 500px at 20% -10%, var(--accent-soft), transparent), var(--bg); }
+  .box { width: min(380px, 100%); display: grid; gap: 16px; padding: 28px; }
+  .err { color: var(--neg); font-size: 13px; min-height: 18px; }
+  #codeWrap { display: none; }
+  .otp { letter-spacing: .5em; text-align: center; font-size: 22px; font-family: var(--mono); }
+</style>
+</head>
+<body>
+<form class="card box" id="f">
+  <div class="brand" style="padding:0"><div class="brand-mark">€</div>Accounts</div>
+  <div><h1>Welcome back</h1><div class="muted" style="margin-top:4px">Sign in to see your finances.</div></div>
+  <label class="field">Password<input class="input" type="password" id="pw" autocomplete="current-password" autofocus required></label>
+  <label class="field" id="codeWrap">Authenticator code<input class="input otp" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]*"></label>
+  <label class="check small"><input type="checkbox" id="remember" checked> Keep me signed in for 30 days</label>
+  <div class="err" id="err"></div>
+  <button class="btn primary" style="justify-content:center;padding:11px">Sign in</button>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+fetch('/api/login-info').then(r => r.json()).then(i => { if (i.totp) $('codeWrap').style.display = 'flex'; });
+$('f').addEventListener('submit', async e => {
+  e.preventDefault(); $('err').textContent = '';
+  const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: $('pw').value, code: $('code').value, remember: $('remember').checked }) });
+  const j = await r.json().catch(() => ({}));
+  if (j.ok) return location.href = '/';
+  if (j.need_code) { $('codeWrap').style.display = 'flex'; $('code').focus(); $('err').textContent = 'Enter the 6-digit code from your authenticator app.'; return; }
+  $('err').textContent = j.error || 'Sign-in failed';
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Accounts</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23338ced'/><text x='16' y='22' font-size='17' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='700'>€</text></svg>">
+<script>try{const t=localStorage.getItem('theme');if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-mark">€</div>Accounts</div>
+    <nav class="nav" id="nav"></nav>
+    <div class="spacer"></div>
+    <button class="btn primary" onclick="openTx()" style="justify-content:center;margin:0 4px 10px">+ Add transaction <span class="kbd" style="color:#fff;border-color:rgba(255,255,255,.4)">N</span></button>
+    <div class="access-pill" id="access"></div>
+  </aside>
+  <main id="view"></main>
+</div>
+<nav class="mobile-nav" id="mnav"></nav>
+<button class="fab" onclick="openTx()" aria-label="Add transaction">+</button>
+
+<div class="overlay" id="txModal" onclick="if(event.target===this)closeTx()">
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="mh"><h2 id="txTitle">Add transaction</h2><button class="btn ghost icon" onclick="closeTx()" aria-label="Close">✕</button></div>
+    <div class="mb" id="txBody"></div>
+    <div class="mf">
+      <button class="btn danger" id="txDelete" style="margin-right:auto;display:none" onclick="deleteTx()">Delete</button>
+      <button class="btn" onclick="closeTx()">Cancel</button>
+      <button class="btn primary" onclick="saveTx()">Save</button>
+    </div>
+  </div>
+</div>
+<div id="tooltip"></div>
+<div class="toast" id="toast"></div>
+<datalist id="dlCategories"></datalist>
+<datalist id="dlDescriptions"></datalist>
+<script src="/static/charts.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
