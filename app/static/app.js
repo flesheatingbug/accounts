@@ -109,8 +109,8 @@ VIEWS.overview = async function () {
   </div>
   <div class="card mt"><div class="card-head"><h2>Accounts</h2><a class="small" href="#/accounts">Manage</a></div>
     <div class="acct-list">${d.accounts.map(a => `<a class="acct" href="#/transactions" onclick="S.txFilter={q:'',year:'',month:'',category_id:'',account_id:'${a.id}'}">
-      <div class="n"><span>${esc(a.name)}</span>${a.type !== 'bank' ? `<span class="tag">${a.type}</span>` : ''}</div>
-      <div class="b ${a.type === 'liability' ? 'down' : ''}">${fm(a.type === 'liability' ? -Math.abs(a.balance) : a.balance)}</div></a>`).join('')}</div></div>
+      <div class="n"><span>${esc(a.name)}</span>${a.type.toLowerCase() !== 'bank' ? `<span class="tag">${esc(a.type)}</span>` : ''}</div>
+      <div class="b ${isDebt(a.type) ? 'down' : ''}">${fm(isDebt(a.type) ? -Math.abs(a.balance) : a.balance)}</div></a>`).join('')}</div></div>
   <div class="grid g-21 mt">
     <div class="card"><div class="card-head"><h2>Income vs spending</h2><div class="legend"><span><i style="background:var(--series-1)"></i>Income</span><span><i style="background:var(--series-2)"></i>Spending</span></div></div>
       <div class="chart" id="chMonths"></div></div>
@@ -137,6 +137,7 @@ function amt(t) {
   if (t.entries && t.entries.length > 1 && Math.abs(t.net) < 0.005) return `<span class="muted">${fm(Math.abs(t.entries[0].amount))} moved</span>`;
   return (t.net > 0 ? '+' : '') + fm(t.net);
 }
+const isDebt = type => (S.boot.account_types || []).some(t => t.debt && t.name.toLowerCase() === String(type).toLowerCase());
 function txLine(t) {
   return `<div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border);cursor:pointer;flex-wrap:nowrap" onclick="openTx(${t.id})">
     <div class="desc" style="min-width:0;overflow:hidden">${esc(t.description || t.category || '—')}<span class="d2">${fdate(t.date)} · ${esc(t.category || '')}</span></div>
@@ -319,13 +320,16 @@ VIEWS.accounts = async function () {
   <div class="card"><div class="scroll"><table class="table"><thead><tr><th>Account</th><th>Type</th><th class="r">From transactions</th><th class="r">Value override</th><th class="r">Balance</th><th></th></tr></thead><tbody>
     ${b.accounts.map(a => `<tr data-id="${a.id}" style="${a.archived ? 'opacity:.55' : ''}">
       <td><input class="input" value="${esc(a.name)}" data-k="name" style="width:100%;min-width:140px"></td>
-      <td><select class="input" data-k="type">${['bank', 'investment', 'liability'].map(t => `<option ${t === a.type ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
+      <td><select class="input" data-k="type">${b.account_types.map(t => `<option ${t.name.toLowerCase() === a.type.toLowerCase() ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
       <td class="amount muted">${fm(a.computed)}</td>
       <td class="r"><input class="input amount" style="width:120px" data-k="manual_value" placeholder="—" value="${a.manual_value ?? ''}" title="Set for stocks, crypto or loans whose value isn't the sum of transactions"></td>
       <td class="amount"><b>${fm(a.balance)}</b></td>
       <td class="r" style="white-space:nowrap"><button class="btn small" onclick="saveAccount(${a.id})">Save</button>
         <button class="btn ghost small" onclick="archiveAccount(${a.id}, ${a.archived ? 0 : 1})">${a.archived ? 'Restore' : 'Archive'}</button></td></tr>`).join('')}
-  </tbody></table></div><p class="muted small">“Value override” replaces the computed balance – use it for stock/crypto market value or a loan’s outstanding amount (type <i>liability</i>).</p></div>
+  </tbody></table></div><p class="muted small">“Value override” replaces the computed balance – use it for stock/crypto market value or what's still owed on a loan or card (a type marked “Money owed”).</p></div>
+  <div class="card mt"><div class="card-head"><h2>Account types</h2><span class="hint">Types marked “Money owed” are subtracted to give your net worth</span></div>
+    <div class="grid" id="typeRows">${b.account_types.map((t, i) => typeRow(t, i)).join('')}</div>
+    <div class="row mt"><button class="btn" onclick="addTypeRow()">+ Add type</button><button class="btn primary" onclick="saveTypes()">Save types</button></div></div>
   <div class="card mt"><div class="card-head"><h2>Categories</h2><span class="hint">Rename to an existing name to merge. “Transfer” categories (like Visa top-ups) are left out of income/spending.</span></div>
     <div class="scroll"><table class="table"><thead><tr><th>Name</th><th>Kind</th><th class="r">Monthly budget</th><th class="r">Used</th><th></th></tr></thead><tbody>
     ${b.categories.filter(c => c.kind !== 'system').map(c => `<tr data-cid="${c.id}"><td><input class="input" value="${esc(c.name)}" data-k="name" style="width:100%;min-width:140px"></td>
@@ -335,6 +339,20 @@ VIEWS.accounts = async function () {
       <td class="r" style="white-space:nowrap"><button class="btn small" onclick="saveCategory(${c.id})">Save</button><button class="btn ghost small danger" onclick="deleteCategory(${c.id})">Delete</button></td></tr>`).join('')}
     </tbody></table></div></div>`;
 };
+function typeRow(t, i) {
+  return `<div class="row" data-type-row data-orig="${esc(t.name)}"><input class="input" data-f="name" value="${esc(t.name)}" placeholder="e.g. Credit card" style="flex:1;max-width:260px">
+    <label class="check small"><input type="checkbox" data-f="debt" ${t.debt ? 'checked' : ''}> Money owed</label>
+    <span class="muted small" style="min-width:80px">${(n => n ? `${n} account${n === 1 ? '' : 's'}` : '')(S.boot.accounts.filter(a => a.type.toLowerCase() === t.name.toLowerCase()).length)}</span>
+    <button class="btn ghost small danger" onclick="this.closest('[data-type-row]').remove()">Remove</button></div>`;
+}
+function addTypeRow() { $('#typeRows').insertAdjacentHTML('beforeend', typeRow({ name: '', debt: false })); $('#typeRows [data-type-row]:last-child input').focus(); }
+async function saveTypes() {
+  const rows = [...document.querySelectorAll('[data-type-row]')];
+  const types = rows.map(r => ({ name: r.querySelector('[data-f=name]').value.trim(), debt: r.querySelector('[data-f=debt]').checked })).filter(t => t.name);
+  const renames = rows.filter(r => r.dataset.orig && r.dataset.orig !== r.querySelector('[data-f=name]').value.trim() && r.querySelector('[data-f=name]').value.trim())
+    .map(r => ({ from: r.dataset.orig, to: r.querySelector('[data-f=name]').value.trim() }));
+  try { await api('/api/account-types', { method: 'PUT', json: { types, renames } }); toast('Types saved'); VIEWS.accounts(); } catch (e) { toast(e.message, 1); }
+}
 function rowVals(tr) { const o = {}; tr.querySelectorAll('[data-k]').forEach(i => o[i.dataset.k] = i.value); return o; }
 async function saveAccount(id) { try { await api('/api/accounts/' + id, { method: 'PUT', json: rowVals($(`tr[data-id="${id}"]`)) }); toast('Account saved'); VIEWS.accounts(); } catch (e) { toast(e.message, 1); } }
 async function archiveAccount(id, v) { await api('/api/accounts/' + id, { method: 'PUT', json: { archived: v } }); VIEWS.accounts(); }

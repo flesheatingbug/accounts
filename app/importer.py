@@ -197,12 +197,12 @@ def import_workbook(path, con=None, replace=True):
         low = label.lower()
         row = con.execute("SELECT id FROM accounts WHERE name=? COLLATE NOCASE", (label,)).fetchone()
         if row:
-            con.execute("UPDATE accounts SET manual_value=?, type='investment' WHERE id=?", (value, row["id"]))
+            con.execute("UPDATE accounts SET manual_value=?, type='Investment' WHERE id=?", (value, row["id"]))
         elif any(w in low for w in ("stock", "crypto", "shares", "fund")):
-            aid = db.account_id(con, label, "investment")
-            con.execute("UPDATE accounts SET manual_value=?, type='investment' WHERE id=?", (value, aid))
+            aid = db.account_id(con, label, "Investment")
+            con.execute("UPDATE accounts SET manual_value=?, type='Investment' WHERE id=?", (value, aid))
     for name in ("Degiro", "Bitvavo", "LiteBit"):
-        con.execute("UPDATE accounts SET type='investment' WHERE name=? COLLATE NOCASE AND type='bank'", (name,))
+        con.execute("UPDATE accounts SET type='Investment' WHERE name=? COLLATE NOCASE AND type='Bank'", (name,))
     con.commit()
     stats["accounts"] = con.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
     stats["categories"] = con.execute("SELECT COUNT(*) FROM categories").fetchone()[0]

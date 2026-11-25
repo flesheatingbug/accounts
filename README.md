@@ -87,6 +87,8 @@ DATA_DIR=./data flask --app app.main run --debug --port 5055
 - File import, CSV export and database backups work. Downloads go to the phone's Downloads folder.
 - Links to other sites open in your normal browser. To switch servers, use **Settings → Change server address (app)** or the button on the "can't reach server" screen.
 
+**Account types:** Accounts page → *Account types*. Add your own (Credit card, Pension, Revolut Vault…), rename them, or tick **Money owed** so their balances are subtracted to give net worth.
+
 **Getting the APK:** GitHub builds it automatically whenever `android/` changes (Actions → *Android app* → latest run → *accounts-android* artifact).
 Download the zip on your PC, unzip it, copy the `.apk` to your phone and open it (allow "install unknown apps" for your file manager).
 Or open the `android/` folder in Android Studio and press Run.

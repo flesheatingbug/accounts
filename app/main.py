@@ -2,6 +2,7 @@ import csv
 import datetime as dt
 import io
 import ipaddress
+import json
 import os
 import secrets
 import sqlite3
@@ -304,8 +305,9 @@ def balances():
 
 
 def totals(accts):
-    assets = sum(a["balance"] for a in accts if a["type"] != "liability")
-    liab = sum(abs(a["balance"]) for a in accts if a["type"] == "liability")
+    debt = db.debt_types()
+    assets = sum(a["balance"] for a in accts if a["type"].lower() not in debt)
+    liab = sum(abs(a["balance"]) for a in accts if a["type"].lower() in debt)
     return {"assets": round(assets, 2), "liabilities": round(liab, 2), "net_worth": round(assets - liab, 2)}
 
 
@@ -380,7 +382,7 @@ def bootstrap():
     fav = con().execute("""SELECT e.account_id FROM entries e JOIN transactions t ON t.id=e.tx_id
         JOIN accounts a ON a.id=e.account_id WHERE a.archived=0 AND t.date >= date('now','-120 days')
         GROUP BY e.account_id ORDER BY COUNT(*) DESC LIMIT 1""").fetchone()
-    return jsonify(accounts=accts, totals=totals(accts), default_account_id=fav[0] if fav else None, categories=cats, years=years,
+    return jsonify(accounts=accts, totals=totals(accts), account_types=db.account_types(), default_account_id=fav[0] if fav else None, categories=cats, years=years,
                    descriptions=descs, access=auth_state(), password_set=password_set(),
                    currency=os.environ.get("CURRENCY", "EUR"), locale=os.environ.get("LOCALE", "en-IE"))
 
@@ -488,7 +490,7 @@ def create_account():
     c = con()
     if c.execute("SELECT 1 FROM accounts WHERE name=? COLLATE NOCASE", (name,)).fetchone():
         abort(400, "An account with that name exists")
-    aid = db.account_id(c, name, d.get("type") or "bank")
+    aid = db.account_id(c, name, "Bank")
     _update_account(aid, d)
     return jsonify(ok=True, id=aid)
 
@@ -497,8 +499,11 @@ def _update_account(aid, d):
     c = con()
     if "name" in d and d["name"].strip():
         c.execute("UPDATE accounts SET name=? WHERE id=?", (d["name"].strip(), aid))
-    if d.get("type") in ("bank", "investment", "liability"):
-        c.execute("UPDATE accounts SET type=? WHERE id=?", (d["type"], aid))
+    if d.get("type"):
+        match = next((t["name"] for t in db.account_types() if t["name"].lower() == d["type"].strip().lower()), None)
+        if not match:
+            abort(400, "Unknown account type")
+        c.execute("UPDATE accounts SET type=? WHERE id=?", (match, aid))
     if "manual_value" in d:
         mv = d["manual_value"]
         mv = None if mv in (None, "") else float(mv)
@@ -521,6 +526,32 @@ def update_account(aid):
         _update_account(aid, request.get_json(silent=True) or {})
     except sqlite3.IntegrityError:
         abort(400, "An account with that name exists")
+    return jsonify(ok=True)
+
+
+@app.put("/api/account-types")
+@require_auth
+def save_account_types():
+    data = request.get_json(silent=True) or {}
+    types, seen = [], set()
+    for t in data.get("types") or []:
+        name = (t.get("name") or "").strip()
+        if not name or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        types.append({"name": name[:40], "debt": bool(t.get("debt"))})
+    if not types:
+        abort(400, "Keep at least one type")
+    c = con()
+    # renames: [{"from": old, "to": new}] keep accounts attached
+    for r in data.get("renames") or []:
+        if r.get("from") and r.get("to"):
+            c.execute("UPDATE accounts SET type=? WHERE type=?", (r["to"].strip(), r["from"]))
+    used = [row[0] for row in c.execute("SELECT DISTINCT type FROM accounts")]
+    missing = {u for u in used if u.lower() not in seen}
+    if missing:
+        abort(400, "Still used by an account: " + ", ".join(sorted(missing)) + ". Move those accounts to another type first.")
+    db.set_setting("account_types", json.dumps(types), con=c)
     return jsonify(ok=True)
 
 
@@ -625,9 +656,10 @@ def dashboard():
 
 
 def _networth_series():
-    rows = con().execute("""SELECT substr(t.date,1,7) AS m, SUM(e.amount) AS s FROM entries e
+    debt = sorted(db.debt_types()) or [""]
+    rows = con().execute(f"""SELECT substr(t.date,1,7) AS m, SUM(e.amount) AS s FROM entries e
         JOIN transactions t ON t.id=e.tx_id JOIN accounts a ON a.id=e.account_id
-        WHERE a.type != 'liability' GROUP BY m ORDER BY m""").fetchall()
+        WHERE lower(a.type) NOT IN ({','.join('?' * len(debt))}) GROUP BY m ORDER BY m""", debt).fetchall()
     out, run = [], 0.0
     for r in rows:
         run += r["s"]

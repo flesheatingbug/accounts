@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import threading
@@ -9,7 +10,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    type TEXT NOT NULL DEFAULT 'bank',          -- bank | investment | liability
+    type TEXT NOT NULL DEFAULT 'Bank',          -- one of the account types in settings
     manual_value REAL,                           -- overrides computed balance (stocks, crypto, loans)
     archived INTEGER NOT NULL DEFAULT 0,
     sort INTEGER NOT NULL DEFAULT 0
@@ -46,6 +47,11 @@ CREATE INDEX IF NOT EXISTS ix_entries_acct ON entries(account_id);
 
 SYSTEM_CATEGORIES = [("Opening Balance", "system"), ("Balance Adjustment", "system")]
 DEFAULT_TRANSFERS = ["Visa", "Transfer"]
+DEFAULT_ACCOUNT_TYPES = [
+    {"name": "Bank", "debt": False}, {"name": "Savings", "debt": False}, {"name": "Investment", "debt": False},
+    {"name": "Crypto", "debt": False}, {"name": "Pension", "debt": False}, {"name": "Cash", "debt": False},
+    {"name": "Credit card", "debt": True}, {"name": "Loan", "debt": True},
+]
 
 _local = threading.local()
 
@@ -73,7 +79,32 @@ def init(con=None):
     con.executescript(SCHEMA)
     for name, kind in SYSTEM_CATEGORIES:
         con.execute("INSERT OR IGNORE INTO categories(name, kind) VALUES (?, ?)", (name, kind))
+    # migrate the original fixed lowercase types
+    con.execute("UPDATE accounts SET type='Bank' WHERE type='bank'")
+    con.execute("UPDATE accounts SET type='Investment' WHERE type='investment'")
+    con.execute("UPDATE accounts SET type='Loan' WHERE type='liability'")
+    if setting("account_types", con=con) is None:
+        set_setting("account_types", json.dumps(DEFAULT_ACCOUNT_TYPES), con=con)
+    # make sure every type in use is listed
+    types = account_types(con)
+    names = {t["name"].lower() for t in types}
+    for (t,) in con.execute("SELECT DISTINCT type FROM accounts"):
+        if t and t.lower() not in names:
+            types.append({"name": t, "debt": False})
+            names.add(t.lower())
+    set_setting("account_types", json.dumps(types), con=con)
     con.commit()
+
+
+def account_types(con=None):
+    try:
+        return json.loads(setting("account_types", con=con) or "[]")
+    except ValueError:
+        return list(DEFAULT_ACCOUNT_TYPES)
+
+
+def debt_types(con=None):
+    return {t["name"].lower() for t in account_types(con) if t.get("debt")}
 
 
 def setting(key, default=None, con=None):
@@ -106,7 +137,7 @@ def category_id(con, name, kind=None):
     return cur.lastrowid
 
 
-def account_id(con, name, type_="bank"):
+def account_id(con, name, type_="Bank"):
     name = name.strip()
     row = con.execute("SELECT id FROM accounts WHERE name=? COLLATE NOCASE", (name,)).fetchone()
     if row:
