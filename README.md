@@ -77,3 +77,19 @@ Your spreadsheet is never stored in the repo. `.gitignore` excludes `*.xlsx` and
 pip install -r requirements.txt
 DATA_DIR=./data flask --app app.main run --debug --port 5055
 ```
+
+## Android app
+
+`android/` is a small native wrapper around the web app.
+
+- On first launch it asks for your server address (e.g. `https://accounts.example.com`, or `http://192.168.1.50:5055` at home).
+- Your sign-in is kept, so with "Keep me signed in" you enter your password and OTP once every 30 days.
+- File import, CSV export and database backups work. Downloads go to the phone's Downloads folder.
+- Links to other sites open in your normal browser. To switch servers, use **Settings → Change server address (app)** or the button on the "can't reach server" screen.
+
+**Getting the APK:** GitHub builds it automatically whenever `android/` changes (Actions → *Android app* → latest run → *accounts-android* artifact).
+Download the zip on your PC, unzip it, copy the `.apk` to your phone and open it (allow "install unknown apps" for your file manager).
+Or open the `android/` folder in Android Studio and press Run.
+
+The APK is signed with `android/app/accounts-sideload.jks`, a throwaway key kept in this private repo so every new build installs over the previous one.
+It's only meant for sideloading. Don't reuse it for anything published.

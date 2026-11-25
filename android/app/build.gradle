@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'ie.flesheatingbug.accounts'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'ie.flesheatingbug.accounts'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+
+    signingConfigs {
+        // Throwaway key for sideloading only, kept in the repo so every build can update the last one.
+        sideload {
+            storeFile file('accounts-sideload.jks')
+            storePassword 'accounts-sideload'
+            keyAlias 'accounts'
+            keyPassword 'accounts-sideload'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.sideload
+        }
+        debug {
+            signingConfig signingConfigs.sideload
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
