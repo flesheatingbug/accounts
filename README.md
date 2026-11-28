@@ -115,5 +115,6 @@ Each device keeps its own password, 2FA and AI settings.
 Download the zip on your PC, unzip it, copy the `.apk` to your phone and open it (allow "install unknown apps" for your file manager).
 Or open the `android/` folder in Android Studio and press Run.
 
-The APK is signed with `android/app/accounts-sideload.jks`, a throwaway key kept in this private repo so every new build installs over the previous one.
-It's only meant for sideloading. Don't reuse it for anything published.
+The APK is signed with the release key in `android/app/accounts.keystore.enc`, which is encrypted.
+The build decrypts it with the `ACCOUNTS_KEYSTORE_PASS` repository secret. Releases refuse to build without it, so every update keeps the same signature and installs over the previous version.
+Local builds without the secret are signed with the debug key.

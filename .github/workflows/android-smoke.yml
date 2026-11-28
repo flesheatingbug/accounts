@@ -18,6 +18,24 @@ jobs:
         with: { python-version: '3.12' }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.14.3' }
+      - name: Unlock the signing key
+        env:
+          KEYSTORE_PASS: ${{ secrets.ACCOUNTS_KEYSTORE_PASS }}
+        run: |
+          # android/app/accounts.keystore.enc is the release key, encrypted. Its passphrase is the repository
+          # secret ACCOUNTS_KEYSTORE_PASS. Every release must use this key or updates can't install over the app.
+          if [ -n "$KEYSTORE_PASS" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:KEYSTORE_PASS \
+              -in android/app/accounts.keystore.enc -out "$RUNNER_TEMP/accounts.jks"
+            echo "ACCOUNTS_KEYSTORE=$RUNNER_TEMP/accounts.jks" >> "$GITHUB_ENV"
+            echo "::add-mask::$KEYSTORE_PASS"
+            echo "ACCOUNTS_KEYSTORE_PASS=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+          elif [ "$RELEASING" = "1" ]; then
+            echo "::error::Secret ACCOUNTS_KEYSTORE_PASS is not set - refusing to publish a release signed with a throwaway key."
+            exit 1
+          else
+            echo "::warning::Secret ACCOUNTS_KEYSTORE_PASS is not set - this APK is signed with a throwaway debug key."
+          fi
       - name: Build APK
         run: |
           rm -rf android/app/src/main/python/app && cp -r app android/app/src/main/python/app

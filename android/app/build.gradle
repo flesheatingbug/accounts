@@ -26,22 +26,24 @@ android {
     }
 
     signingConfigs {
-        // Throwaway key for sideloading only, kept in the repo so every build can update the last one.
-        sideload {
-            storeFile file('accounts-sideload.jks')
-            storePassword 'accounts-sideload'
-            keyAlias 'accounts'
-            keyPassword 'accounts-sideload'
+        // The release key is stored encrypted in the repo (accounts.keystore.enc). CI decrypts it with the
+        // ACCOUNTS_KEYSTORE_PASS secret and passes the file and password in through the environment.
+        // Without them (e.g. a local build) the APK is signed with the debug key instead.
+        release {
+            def ks = System.getenv('ACCOUNTS_KEYSTORE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('ACCOUNTS_KEYSTORE_PASS')
+                keyAlias 'accounts'
+                keyPassword System.getenv('ACCOUNTS_KEYSTORE_PASS')
+            }
         }
     }
 
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.sideload
-        }
-        debug {
-            signingConfig signingConfigs.sideload
+            signingConfig System.getenv('ACCOUNTS_KEYSTORE') ? signingConfigs.release : signingConfigs.debug
         }
     }
 
