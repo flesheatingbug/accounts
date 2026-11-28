@@ -1,7 +1,8 @@
 services:
   accounts:
-    build: .
-    image: accounts:latest
+    image: ghcr.io/flesheatingbug/accounts:latest
+    # or build it yourself from this repo instead of pulling:
+    # build: .
     container_name: accounts
     restart: unless-stopped
     ports:

@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: write   # needed to publish releases on version tags
+  actions: write    # to start the server-image build for the same release
 
 jobs:
   apk:
@@ -69,3 +70,5 @@ jobs:
           sed -i 's/^          //' notes.md
           sed -i "s/BUILDNUM/${GITHUB_RUN_NUMBER}/" notes.md
           gh release create "$TAG" "accounts-${TAG}.apk" accounts.apk --title "Accounts ${TAG}" --notes-file notes.md --target "$GITHUB_SHA"
+          # publish the matching server image as :TAG and :latest
+          gh workflow run docker.yml --ref "${GITHUB_REF_NAME}" -f version="$TAG" || echo "::warning::Couldn't start the server image build"

@@ -99,12 +99,12 @@ function serverOutdated() {
 function banner() {
   if (serverOutdated()) return `<div class="banner"><span><b>Your server is older than this app</b> (server ${esc(S.boot.version || 'before 2.2.1')}). Redeploy the stack in Dockhand with a rebuild to get the latest pages.</span></div>`;
   if (S.boot.password_set || window.AccountsLocal) return '';
-  return `<div class="banner"><span><b>No password set.</b> Anyone who can reach this page can see your finances.</span><a class="btn" href="#/settings">Secure it</a></div>`;
+  return `<div class="banner"><span><b>No password set.</b> Anyone who can reach this page can see your finances.</span><a class="btn" href="#/settings/security">Secure it</a></div>`;
 }
 function emptyState() {
   return `<div class="card empty"><h2 style="margin-bottom:8px">No transactions yet</h2>
     <p>Import your Accounts spreadsheet, or start adding transactions.</p>
-    <div class="row" style="justify-content:center;margin-top:12px"><a class="btn primary" href="#/settings">Import .xlsx</a><button class="btn" onclick="openTx()">Add transaction</button></div></div>`;
+    <div class="row" style="justify-content:center;margin-top:12px"><a class="btn primary" href="#/settings/data">Import .xlsx</a><button class="btn" onclick="openTx()">Add transaction</button></div></div>`;
 }
 
 /* ---------------------------------------------------------------- overview */
@@ -376,7 +376,7 @@ VIEWS.ask = async function () {
       <div class="row" id="chatSuggest" style="margin-bottom:12px">${SUGGESTIONS.map(q => `<button class="chip" style="cursor:pointer" onclick="askQ(this.textContent)">${esc(q)}</button>`).join('')}</div>
       <form class="row" onsubmit="event.preventDefault();askQ($('#askInput').value)"><input class="input" id="askInput" placeholder="Ask about your spending…" style="flex:1" autocomplete="off"><button class="btn primary" id="askBtn">Ask</button>
       ${S.chat.length ? '<button type="button" class="btn ghost" onclick="S.chat=[];VIEWS.ask()">Clear</button>' : ''}</form>`
-    : `<p class="muted" style="margin:0">Run a model on your own server with Ollama (free and private), or use an OpenAI-compatible API key. <a href="#/settings">Set it up in Settings</a>.</p>`}
+    : `<p class="muted" style="margin:0">Run a model on your own server with Ollama (free and private), or use an OpenAI-compatible API key. <a href="#/settings/ai">Set it up in Settings</a>.</p>`}
   </div>`;
   $('#askRange').addEventListener('change', e => { S.askRange = e.target.value; exportInfo(); });
   exportInfo();
@@ -539,29 +539,28 @@ async function deleteCategory(id) {
 }
 
 /* ---------------------------------------------------------------- settings */
-VIEWS.settings = async function () {
+VIEWS.settings = async function (section) {
+  S.settingsSec = section || '';
   const [sec, ai, rem] = await Promise.all([api('/api/security'), api('/api/ai/config'), api('/api/reminders')]);
   if (S.aiPreset) { ai.provider = S.aiPreset; ai.base_url = S.aiPreset === 'ollama' ? 'http://ollama:11434' : 'https://api.openai.com/v1'; ai.model = ''; S.aiPreset = null; }
   S.redraw = null;
   const theme = document.documentElement.dataset.theme || 'dark';
   const cur = sec.password_set ? `<label class="field">Current password<input class="input" type="password" id="curPw" autocomplete="current-password"></label>` : '';
-  $('#view').innerHTML = `
-  <div class="page-head"><div><h1>Settings</h1></div></div>
-  <div class="grid g-2">
-    <div class="card"><div class="card-head"><h2>Password</h2><span class="chip">${sec.password_set ? '<i style="background:var(--pos)"></i>On' : '<i style="background:var(--warn)"></i>Off'}</span></div>
+  const html = `
+    <div class="card" data-sec="security"><div class="card-head"><h2>Password</h2><span class="chip">${sec.password_set ? '<i style="background:var(--pos)"></i>On' : '<i style="background:var(--warn)"></i>Off'}</span></div>
       <div class="grid">${cur}
         <label class="field">${sec.password_set ? 'New password (leave blank to remove the password)' : 'New password (at least 8 characters)'}<input class="input" type="password" id="newPw" autocomplete="new-password"></label>
         <label class="field">Confirm new password<input class="input" type="password" id="newPw2" autocomplete="new-password"></label>
         <div><button class="btn primary" onclick="savePassword()">${sec.password_set ? 'Update password' : 'Set password'}</button></div></div></div>
 
-    <div class="card"><div class="card-head"><h2>Two-factor (authenticator app)</h2><span class="chip">${sec.totp_enabled ? '<i style="background:var(--pos)"></i>On' : 'Off'}</span></div>
+    <div class="card" data-sec="security"><div class="card-head"><h2>Two-factor (authenticator app)</h2><span class="chip">${sec.totp_enabled ? '<i style="background:var(--pos)"></i>On' : 'Off'}</span></div>
       <div id="totpArea" class="grid">
         ${!sec.password_set ? '<p class="muted">Set a password first.</p>' : sec.totp_enabled
           ? `<p class="muted">You'll be asked for a 6-digit code after your password.</p>${cur ? `<label class="field">Current password<input class="input" type="password" id="curPw2"></label>` : ''}<div><button class="btn danger" onclick="disableTotp()">Turn off two-factor</button></div>`
           : `<p class="muted">Works with Google Authenticator, Aegis, 2FAS, Authy, Bitwarden, 1Password, etc.</p><label class="field">Current password<input class="input" type="password" id="curPw2"></label><div><button class="btn primary" onclick="beginTotp()">Set up two-factor</button></div>`}
       </div></div>
 
-    <div class="card span-2"><div class="card-head"><h2>Skip sign-in on my home network</h2><span class="chip">${sec.lan_bypass ? '<i style="background:var(--pos)"></i>On' : 'Off'}</span></div>
+    <div class="card span-2" data-sec="security"><div class="card-head"><h2>Skip sign-in on my home network</h2><span class="chip">${sec.lan_bypass ? '<i style="background:var(--pos)"></i>On' : 'Off'}</span></div>
       <div class="grid g-2">
         <div class="grid">
           <label class="check"><input type="checkbox" id="lanOn" ${sec.lan_bypass ? 'checked' : ''} ${sec.password_set ? '' : 'disabled'}> Don't ask for a password from these networks</label>
@@ -577,7 +576,7 @@ VIEWS.settings = async function () {
         </div>
       </div></div>
 
-    <div class="card span-2"><div class="card-head"><h2>Ask AI – built-in chat (optional)</h2><span class="hint">Not needed for “Copy for AI”</span></div>
+    <div class="card span-2" data-sec="ai"><div class="card-head"><h2>Ask AI – built-in chat (optional)</h2><span class="hint">Not needed for “Copy for AI”</span></div>
       <div class="grid g-2">
         <div class="grid">
           <div class="seg" style="justify-self:start"><button class="${ai.provider === 'ollama' ? 'on' : ''}" onclick="aiPreset('ollama')">Ollama (local, free)</button><button class="${ai.provider === 'openai' ? 'on' : ''}" onclick="aiPreset('openai')">OpenAI-compatible API</button></div>
@@ -595,7 +594,7 @@ VIEWS.settings = async function () {
         </div>
       </div></div>
 
-    <div class="card span-2"><div class="card-head"><h2>Reminders</h2><span class="hint">Based on transactions marked as repeating and your category budgets</span></div>
+    <div class="card span-2" data-sec="reminders"><div class="card-head"><h2>Reminders</h2><span class="hint">Based on transactions marked as repeating and your category budgets</span></div>
       <div class="grid g-2">
         <div class="grid">
           <label class="field">Upcoming bills<select class="input" id="remDays">${[['0', 'Off'], ['1', '1 day before'], ['2', '2 days before'], ['3', '3 days before'], ['5', '5 days before'], ['7', 'A week before']].map(([v, n]) => `<option value="${v}" ${rem.notify_bills_days === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -611,19 +610,19 @@ VIEWS.settings = async function () {
           <div class="row"><button class="btn" onclick="testNtfy()">Send test</button><span class="small muted">Sent between 8:00 and 21:00, each reminder once. Works without the Android app.</span></div>`}
         </div>
       </div></div>
-    ${window.AccountsApp && AccountsApp.lockStatus ? `<div class="card"><div class="card-head"><h2>App lock</h2><span class="chip">${AccountsApp.lockStatus() === 'on' ? '<i style="background:var(--pos)"></i>On' : 'Off'}</span></div>
+    ${window.AccountsApp && AccountsApp.lockStatus ? `<div class="card" data-sec="app"><div class="card-head"><h2>App lock</h2><span class="chip">${AccountsApp.lockStatus() === 'on' ? '<i style="background:var(--pos)"></i>On' : 'Off'}</span></div>
       <p class="muted" style="margin-top:0">Ask for your fingerprint, face or screen lock when opening the app.</p>
-      <button class="btn ${AccountsApp.lockStatus() === 'on' ? '' : 'primary'}" onclick="AccountsApp.setLock(${AccountsApp.lockStatus() !== 'on'}); setTimeout(() => VIEWS.settings(), 600)">${AccountsApp.lockStatus() === 'on' ? 'Turn off' : 'Turn on'}</button></div>` : ''}
+      <button class="btn ${AccountsApp.lockStatus() === 'on' ? '' : 'primary'}" onclick="AccountsApp.setLock(${AccountsApp.lockStatus() !== 'on'}); setTimeout(() => VIEWS.settings(S.settingsSec), 600)">${AccountsApp.lockStatus() === 'on' ? 'Turn off' : 'Turn on'}</button></div>` : ''}
 
-    ${window.AccountsApp && AccountsApp.updateInfo ? (() => { const u = JSON.parse(AccountsApp.updateInfo()); return `<div class="card"><div class="card-head"><h2>App updates</h2><span class="hint">Version ${esc(u.version)} · build ${u.build}</span></div>
+    ${window.AccountsApp && AccountsApp.updateInfo ? (() => { const u = JSON.parse(AccountsApp.updateInfo()); return `<div class="card" data-sec="app"><div class="card-head"><h2>App updates</h2><span class="hint">Version ${esc(u.version)} · build ${u.build}</span></div>
       <div class="grid">
         <label class="check"><input type="checkbox" ${u.auto ? 'checked' : ''} onchange="AccountsApp.setAutoUpdate(this.checked)"> Check for updates automatically</label>
         <label class="field">GitHub token ${u.hasToken ? '(saved – leave blank to keep)' : '(needed while the repo is private)'}<input class="input" id="updToken" type="password" placeholder="github_pat_…" autocomplete="off"></label>
-        <div class="row"><button class="btn primary" onclick="if (val('updToken')) AccountsApp.setUpdateToken(val('updToken')); AccountsApp.checkUpdate()">Check for updates</button>${u.hasToken ? '<button class="btn ghost small danger" onclick="AccountsApp.setUpdateToken(\'\'); VIEWS.settings()">Remove token</button>' : ''}</div>
+        <div class="row"><button class="btn primary" onclick="if (val('updToken')) AccountsApp.setUpdateToken(val('updToken')); AccountsApp.checkUpdate()">Check for updates</button>${u.hasToken ? '<button class="btn ghost small danger" onclick="AccountsApp.setUpdateToken(\'\'); VIEWS.settings(S.settingsSec)">Remove token</button>' : ''}</div>
         <span class="small muted">${u.lastCheck ? 'Last checked ' + esc(u.lastCheck) : 'Not checked yet'}${u.latest ? ' · latest ' + esc(u.latest) : ''}</span>
       </div></div>`; })() : ''}
 
-    <div class="card"><div class="card-head"><h2>Import spreadsheet</h2></div>
+    <div class="card" data-sec="data"><div class="card-head"><h2>Import spreadsheet</h2></div>
       <p class="muted" style="margin-top:0">Upload your Accounts .xlsx. <b>This replaces all current data</b> (a backup is saved first in <code>/data/backups</code>). Yearly sheets are read and reconciled so balances match the spreadsheet.</p>
       <div class="row"><input type="file" id="xlsx" accept=".xlsx,.xlsm" class="input" style="flex:1"><button class="btn primary" onclick="doImport()">Import</button></div>
       <div id="impResult" class="small muted" style="margin-top:10px"></div>
@@ -631,22 +630,66 @@ VIEWS.settings = async function () {
       <p class="muted" style="margin-top:0">Upload a <code>.db</code> file from <b>Download database backup</b> – e.g. to move data between your server and the phone app. Replaces all data here; your password, 2FA and AI settings on this device are kept.</p>
       <div class="row"><input type="file" id="dbfile" accept=".db,.sqlite,application/octet-stream,application/x-sqlite3" class="input" style="flex:1"><button class="btn" onclick="doRestore()">Restore</button></div></div>
 
-    <div class="card"><div class="card-head"><h2>Data & appearance</h2></div>
+    <div class="card" data-sec="data"><div class="card-head"><h2>Export & backup</h2></div>
       <div class="grid">
-        <div class="small muted">${window.AccountsLocal ? 'Phone-only mode' : 'Server'} version ${esc(S.boot.version || '?')}</div>
+        <p class="muted" style="margin:0">A CSV of every transaction, or a full copy of the database you can restore here or on another device.</p>
         <div class="row"><a class="btn" href="/api/export.csv">Export CSV</a><a class="btn" href="/api/backup">Download database backup</a></div>
-        <div class="row"><span>Theme</span><div class="seg"><button class="${theme === 'dark' ? 'on' : ''}" onclick="setTheme('dark')">Dark</button><button class="${theme === 'light' ? 'on' : ''}" onclick="setTheme('light')">Light</button></div></div>
-        ${sec.password_set && sec.access !== 'lan' ? '<div><button class="btn" onclick="logout()">Sign out</button></div>' : ''}
-        ${window.AccountsApp && AccountsApp.openAppSettings ? '<div><button class="btn" onclick="AccountsApp.openAppSettings()">App settings (updates, lock, server)</button></div>' : ''}
-        ${window.AccountsApp ? `<div><button class="btn" onclick="AccountsApp.changeServer()">${AccountsApp.mode && AccountsApp.mode() === 'local' ? 'Phone-only mode · switch to server' : 'Change server / use phone-only'}</button></div>` : ''}
       </div></div>
-  </div>`;
+
+    <div class="card" data-sec="appearance"><div class="card-head"><h2>Theme</h2></div>
+      <div class="seg"><button class="${theme === 'dark' ? 'on' : ''}" onclick="setTheme('dark')">Dark</button><button class="${theme === 'light' ? 'on' : ''}" onclick="setTheme('light')">Light</button></div></div>
+
+    ${window.AccountsApp ? `<div class="card" data-sec="app"><div class="card-head"><h2>${AccountsApp.mode && AccountsApp.mode() === 'local' ? 'Phone-only mode' : 'Server'}</h2></div>
+      <div class="grid">
+        ${AccountsApp.serverUrl && AccountsApp.mode && AccountsApp.mode() !== 'local' ? `<div class="small muted">${esc(AccountsApp.serverUrl())}</div>` : ''}
+        <div class="row">${AccountsApp.openAppSettings ? '<button class="btn" onclick="AccountsApp.openAppSettings()">App settings</button>' : ''}
+        <button class="btn" onclick="AccountsApp.changeServer()">${AccountsApp.mode && AccountsApp.mode() === 'local' ? 'Switch to a server' : 'Change server / use phone-only'}</button></div>
+      </div></div>` : ''}
+`;
+  renderSettings(html, section, sec, ai, rem, theme);
 };
+const SETTINGS_SECTIONS = [
+  ['security', 'Security', 'Password, two-factor sign-in, home network', 'M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z'],
+  ['reminders', 'Reminders', 'Bill reminders, budget warnings, ntfy push', 'M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0'],
+  ['ai', 'Ask AI', 'Built-in chat with Ollama or an API', 'M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z'],
+  ['data', 'Data & backups', 'Import spreadsheet, restore, export, backup', 'M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'],
+  ['appearance', 'Appearance', 'Dark or light theme', 'M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z'],
+  ['app', 'Android app', 'Updates, app lock, server or phone-only', 'M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2'],
+];
+function renderSettings(html, section, sec, ai, rem, theme) {
+  const tmp = document.createElement('div');
+  tmp.innerHTML = html;
+  const cards = sec => [...tmp.querySelectorAll(`[data-sec="${sec}"]`)];
+  const meta = SETTINGS_SECTIONS.find(x => x[0] === section);
+  if (meta && cards(section).length) {
+    $('#view').innerHTML = `<div class="page-head"><div><a class="small" href="#/settings">‹ Settings</a><h1 style="margin-top:4px">${meta[1]}</h1></div></div>
+      <div class="grid g-2" id="secGrid"></div>`;
+    cards(section).forEach(c => $('#secGrid').appendChild(c));
+    if (cards(section).length === 1) $('#secGrid').firstElementChild.classList.add('span-2');
+    return;
+  }
+  const summary = {
+    security: !sec.password_set ? '<span class="down">No password set</span>' : ['Password on', sec.totp_enabled ? '2FA on' : '2FA off', sec.lan_bypass ? 'home network skips sign-in' : ''].filter(Boolean).join(' · '),
+    reminders: [rem.notify_bills_days !== '0' ? `bills ${rem.notify_bills_days} day${rem.notify_bills_days === '1' ? '' : 's'} before` : 'bill reminders off', rem.ntfy_url ? 'ntfy on' : ''].filter(Boolean).join(' · '),
+    ai: ai.model ? `${ai.provider === 'ollama' ? 'Ollama' : 'API'} · ${esc(ai.model)}` : 'Built-in chat not set up',
+    data: 'Import, restore, export, backup',
+    appearance: theme === 'light' ? 'Light' : 'Dark',
+    app: window.AccountsApp ? (AccountsApp.mode && AccountsApp.mode() === 'local' ? 'Phone-only mode' : 'Server mode') + ' · updates, app lock' : '',
+  };
+  const items = SETTINGS_SECTIONS.filter(([k]) => cards(k).length);
+  $('#view').innerHTML = `<div class="page-head"><div><h1>Settings</h1></div></div>
+    <div class="card" style="max-width:760px">${items.map(([k, n, d, icon]) => `<a class="list-row" href="#/settings/${k}" style="color:inherit">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${icon}"/></svg>
+      <div class="desc" style="min-width:0">${n}<span class="d2">${summary[k] || d}</span></div><span class="chev">›</span></a>`).join('')}</div>
+    <div class="row mt" style="max-width:760px;justify-content:space-between">
+      <span class="small muted">${window.AccountsLocal ? 'Phone-only mode' : 'Server'} version ${esc(S.boot.version || '?')}</span>
+      ${sec.password_set && sec.access !== 'lan' ? '<button class="btn" onclick="logout()">Sign out</button>' : ''}</div>`;
+}
 const val = id => ($('#' + id) || {}).value || '';
 async function savePassword() {
   if (val('newPw') !== val('newPw2')) return toast('New passwords don\'t match', 1);
   if (!val('newPw') && !confirm('Remove the password? Anyone who can reach this page will see your finances.')) return;
-  try { await api('/api/security/password', { method: 'POST', json: { current_password: val('curPw'), new_password: val('newPw') } }); toast('Password updated'); await loadBoot(); VIEWS.settings(); } catch (e) { toast(e.message, 1); }
+  try { await api('/api/security/password', { method: 'POST', json: { current_password: val('curPw'), new_password: val('newPw') } }); toast('Password updated'); await loadBoot(); VIEWS.settings(S.settingsSec); } catch (e) { toast(e.message, 1); }
 }
 async function beginTotp() {
   try {
@@ -659,9 +702,9 @@ async function beginTotp() {
     $('#totpCode').focus();
   } catch (e) { toast(e.message, 1); }
 }
-async function confirmTotp() { try { await api('/api/security/totp/confirm', { method: 'POST', json: { code: val('totpCode') } }); toast('Two-factor is on'); VIEWS.settings(); } catch (e) { toast(e.message, 1); } }
-async function disableTotp() { try { await api('/api/security/totp/disable', { method: 'POST', json: { current_password: val('curPw2') } }); toast('Two-factor turned off'); VIEWS.settings(); } catch (e) { toast(e.message, 1); } }
-async function saveLan() { try { await api('/api/security/lan', { method: 'POST', json: { enabled: $('#lanOn').checked, networks: val('lanNets'), current_password: val('curPw3') } }); toast('Saved'); await loadBoot(); VIEWS.settings(); } catch (e) { toast(e.message, 1); } }
+async function confirmTotp() { try { await api('/api/security/totp/confirm', { method: 'POST', json: { code: val('totpCode') } }); toast('Two-factor is on'); VIEWS.settings(S.settingsSec); } catch (e) { toast(e.message, 1); } }
+async function disableTotp() { try { await api('/api/security/totp/disable', { method: 'POST', json: { current_password: val('curPw2') } }); toast('Two-factor turned off'); VIEWS.settings(S.settingsSec); } catch (e) { toast(e.message, 1); } }
+async function saveLan() { try { await api('/api/security/lan', { method: 'POST', json: { enabled: $('#lanOn').checked, networks: val('lanNets'), current_password: val('curPw3') } }); toast('Saved'); await loadBoot(); VIEWS.settings(S.settingsSec); } catch (e) { toast(e.message, 1); } }
 async function logout() { await api('/api/logout', { method: 'POST' }); location.href = '/login'; }
 async function saveReminders() {
   const body = { notify_bills_days: val('remDays'), notify_budget: $('#remBudget').checked ? '1' : '0', notify_summary: $('#remSummary').checked ? '1' : '0' };
@@ -672,14 +715,14 @@ async function saveReminders() {
 async function testNtfy() {
   try { await api('/api/reminders/test', { method: 'POST', json: { ntfy_url: val('ntfyUrl'), ntfy_token: val('ntfyToken') } }); toast('Test sent – check your phone'); } catch (e) { toast(e.message, 1); }
 }
-function aiPreset(p) { S.aiPreset = p; VIEWS.settings(); }
+function aiPreset(p) { S.aiPreset = p; VIEWS.settings(S.settingsSec); }
 function aiOut(t) { const o = $('#aiOut'); o.style.display = t ? '' : 'none'; o.textContent = t; }
 async function aiSave(clearKey) {
   const provider = document.querySelector('.seg button.on').textContent.startsWith('Ollama') ? 'ollama' : 'openai';
   const body = { provider, base_url: val('aiUrl'), model: val('aiModel') };
   if (val('aiKey')) body.api_key = val('aiKey');
   if (clearKey === true) body.clear_key = true;
-  try { await api('/api/ai/config', { method: 'POST', json: body }); toast('Saved'); if (clearKey === true) VIEWS.settings(); return true; } catch (e) { toast(e.message, 1); return false; }
+  try { await api('/api/ai/config', { method: 'POST', json: body }); toast('Saved'); if (clearKey === true) VIEWS.settings(S.settingsSec); return true; } catch (e) { toast(e.message, 1); return false; }
 }
 async function aiTest() {
   if (!(await aiSave())) return;
@@ -698,7 +741,7 @@ async function aiPull() {
   for (;;) { const { done, value } = await reader.read(); if (done) break; last = (last + dec.decode(value)).split('\n').filter(Boolean).slice(-1)[0] || last; aiOut(last); }
   aiOut(last + (last.startsWith('success') ? '\nReady – try it on the Ask AI page.' : ''));
 }
-function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch (e) { } VIEWS.settings(); }
+function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch (e) { } VIEWS.settings(S.settingsSec); }
 async function doRestore() {
   const f = $('#dbfile').files[0]; if (!f) return toast('Choose a backup file first', 1);
   if (!confirm('Replace all data here with this backup?')) return;
