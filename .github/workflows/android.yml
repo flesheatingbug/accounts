@@ -6,6 +6,11 @@ on:
     paths: ['android/**', 'app/**', '.github/workflows/android.yml']
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish as a release with this version tag (e.g. v2.0.1). Leave empty to just build.'
+        required: false
+        default: ''
 
 permissions:
   contents: write   # needed to publish releases on version tags
@@ -37,10 +42,10 @@ jobs:
           name: accounts-android
           path: android/app/build/outputs/apk/release/*.apk
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release != ''
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.release != '' && inputs.release || github.ref_name }}
         run: |
           cp android/app/build/outputs/apk/release/*.apk "accounts-${TAG}.apk"
           cat > notes.md <<'NOTES'
@@ -56,4 +61,4 @@ jobs:
           **Moving data between phone and server:** Settings → *Download database backup* on one, then Settings → *Restore a backup* on the other.
           NOTES
           sed -i 's/^          //' notes.md
-          gh release create "$TAG" "accounts-${TAG}.apk" --title "Accounts ${TAG}" --notes-file notes.md
+          gh release create "$TAG" "accounts-${TAG}.apk" --title "Accounts ${TAG}" --notes-file notes.md --target "$GITHUB_SHA"
