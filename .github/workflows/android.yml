@@ -36,6 +36,9 @@ jobs:
           cp -r app android/app/src/main/python/app
       - name: Build APK
         working-directory: android
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+          VERSION_NAME: ${{ inputs.release != '' && inputs.release || (startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('dev-{0}', github.run_number)) }}
         run: gradle assembleRelease --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
@@ -51,6 +54,8 @@ jobs:
           cat > notes.md <<'NOTES'
           ## Accounts for Android
 
+          Build BUILDNUM · updates install from inside the app (Settings → App updates).
+
           **Install:** download `accounts-*.apk` below on your phone and open it. Allow your browser or file manager to install apps if Android asks.
           It installs over earlier versions and keeps your data and settings.
 
@@ -61,4 +66,5 @@ jobs:
           **Moving data between phone and server:** Settings → *Download database backup* on one, then Settings → *Restore a backup* on the other.
           NOTES
           sed -i 's/^          //' notes.md
+          sed -i "s/BUILDNUM/${GITHUB_RUN_NUMBER}/" notes.md
           gh release create "$TAG" "accounts-${TAG}.apk" --title "Accounts ${TAG}" --notes-file notes.md --target "$GITHUB_SHA"

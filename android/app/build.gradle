@@ -11,8 +11,9 @@ android {
         applicationId 'ie.flesheatingbug.accounts'
         minSdk 24
         targetSdk 35
-        versionCode 2
-        versionName '2.0'
+        // CI sets BUILD_NUMBER (the workflow run number); the in-app updater compares it with "Build N" in release notes
+        versionCode((System.getenv('BUILD_NUMBER') ?: '2') as int)
+        versionName(System.getenv('VERSION_NAME') ?: '2.1-dev')
         // -Psmoke (CI emulator test only) lets the test read page text through WebView DevTools
         resValue 'bool', 'webview_debug', project.hasProperty('smoke') ? 'true' : 'false'
         ndk {

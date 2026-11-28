@@ -4,6 +4,7 @@ set -x
 mkdir -p smoke
 APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
 adb install -r "$APK"
+adb shell pm grant ie.flesheatingbug.accounts android.permission.POST_NOTIFICATIONS
 adb logcat -c
 adb shell am start -n ie.flesheatingbug.accounts/.MainActivity
 sleep 8
@@ -55,6 +56,18 @@ page "fetch('/api/transactions', {method:'POST', headers:{'Content-Type':'applic
 page "(async () => { location.hash = '#/transactions'; await new Promise(r => setTimeout(r, 2500)); return document.body.innerText.slice(0, 800); })()"
 page "(async () => { location.hash = '#/analysis'; await new Promise(r => setTimeout(r, 2500)); return document.body.innerText.slice(0, 600); })()"
 page "(async () => { const fd = new FormData(); fd.append('file', new Blob(['junk']), 'x.db'); const r = await fetch('/api/restore', {method:'POST', body: fd, headers:{'X-Requested-With':'accounts'}}); return r.status + ' ' + await r.text(); })()"
+DUE=$(date -d '-29 days' +%F)
+page "fetch('/api/transactions', {method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'accounts'}, body: JSON.stringify({date:'$DUE', category:'Phone', description:'Gomo', repeat:'Monthly', entries:[{account_id:1, amount:-9.99}]})}).then(r => r.text())"
+page "fetch('/api/notifications').then(r => r.text())"
+page "(AccountsApp.checkNow(), 'checkNow called')"
+sleep 4
+echo "NOTIFICATIONS:"; adb shell dumpsys notification --noredact | grep -E "android.title=|android.text=" | grep -iv "android.title=null" | head -10
+page "(async () => { location.hash = '#/settings'; await new Promise(r => setTimeout(r, 2500)); const t = document.body.innerText; return ['Reminders','App lock','App updates','Version'].map(k => k + ':' + t.includes(k)).join(' ') + ' | ' + JSON.parse(AccountsApp.updateInfo()).build; })()"
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null; adb pull /sdcard/ui.xml smoke/ui2.xml >/dev/null
+python3 -c "import re;x=open('smoke/ui2.xml',encoding='utf-8').read();print('WEBVIEW BOUNDS', re.findall(r'class=\"android.webkit.WebView\"[^>]*bounds=\"([^\"]+)\"', x)[:2])"
+adb shell am start -a ie.flesheatingbug.accounts.ADD -n ie.flesheatingbug.accounts/.MainActivity >/dev/null
+sleep 3
+page "document.getElementById('txModal').classList.contains('open') ? 'ADD MODAL OPEN' : 'modal closed'"
 texts 03-after
 adb shell am force-stop ie.flesheatingbug.accounts
 adb shell am start -n ie.flesheatingbug.accounts/.MainActivity

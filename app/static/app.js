@@ -120,8 +120,11 @@ VIEWS.overview = async function () {
   </div>
   <div class="grid g-21 mt">
     <div class="card"><div class="card-head"><h2>Balance over time</h2><span class="hint">Sum of account balances at each month end</span></div><div class="chart" id="chNw"></div></div>
-    <div class="card stat"><div class="label">Recurring bills</div><div class="value">${fm(-d.recurring)}<span class="muted small"> / month</span></div>
-      <div class="delta">Estimated from transactions marked as repeating. <a href="#/recurring">See all</a></div></div>
+    <div class="card"><div class="card-head"><h2>Coming up</h2><a class="small" href="#/recurring">${fm0(-d.recurring)}/mo in bills</a></div>
+      ${d.upcoming.length ? d.upcoming.map(u => `<div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);flex-wrap:nowrap">
+        <div class="desc" style="min-width:0">${esc(u.description || u.category)}<span class="d2 ${u.days < 0 ? 'down' : ''}">${fdate(u.next_due)} · ${esc(u.when)}</span></div>
+        <div class="amount ${u.amount > 0 ? 'in' : ''}">${u.amount > 0 ? '+' : ''}${fm(u.amount)}</div></div>`).join('')
+        : '<div class="muted small">Nothing due in the next 2 weeks. Mark transactions as repeating (Monthly, Weekly…) to see upcoming bills here.</div>'}</div>
   </div>`;
   S.redraw = () => {
     barChart($('#chMonths'), { labels: d.months.map(m => shortMonth(m.month)), titles: d.months.map(m => monthName(m.month)),
@@ -469,7 +472,7 @@ async function deleteCategory(id) { if (!confirm('Delete this category? Its tran
 
 /* ---------------------------------------------------------------- settings */
 VIEWS.settings = async function () {
-  const [sec, ai] = await Promise.all([api('/api/security'), api('/api/ai/config')]);
+  const [sec, ai, rem] = await Promise.all([api('/api/security'), api('/api/ai/config'), api('/api/reminders')]);
   if (S.aiPreset) { ai.provider = S.aiPreset; ai.base_url = S.aiPreset === 'ollama' ? 'http://ollama:11434' : 'https://api.openai.com/v1'; ai.model = ''; S.aiPreset = null; }
   S.redraw = null;
   const theme = document.documentElement.dataset.theme || 'dark';
@@ -524,6 +527,34 @@ VIEWS.settings = async function () {
         </div>
       </div></div>
 
+    <div class="card span-2"><div class="card-head"><h2>Reminders</h2><span class="hint">Based on transactions marked as repeating and your category budgets</span></div>
+      <div class="grid g-2">
+        <div class="grid">
+          <label class="field">Upcoming bills<select class="input" id="remDays">${[['0', 'Off'], ['1', '1 day before'], ['2', '2 days before'], ['3', '3 days before'], ['5', '5 days before'], ['7', 'A week before']].map(([v, n]) => `<option value="${v}" ${rem.notify_bills_days === v ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+          <label class="check"><input type="checkbox" id="remBudget" ${rem.notify_budget === '1' ? 'checked' : ''}> Warn at 80% and 100% of a category budget</label>
+          <label class="check"><input type="checkbox" id="remSummary" ${rem.notify_summary === '1' ? 'checked' : ''}> Monthly summary at the start of each month</label>
+          ${window.AccountsApp && AccountsApp.notifyStatus ? `<div class="row"><span class="small">Phone notifications: <b>${esc(AccountsApp.notifyStatus())}</b></span>${AccountsApp.notifyStatus() !== 'on' ? '<button class="btn small" onclick="AccountsApp.requestNotifications()">Allow</button>' : ''}<button class="btn small ghost" onclick="AccountsApp.checkNow()">Check now</button></div>` : ''}
+          <div><button class="btn primary" onclick="saveReminders()">Save</button></div>
+        </div>
+        <div class="grid">
+          ${window.AccountsLocal ? '<p class="small muted" style="margin:0">In phone-only mode the app shows these as phone notifications. Push via ntfy is only available on the server.</p>' : `
+          <label class="field"><span>Push to your phone with <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a> (optional) – topic URL</span><input class="input" id="ntfyUrl" value="${esc(rem.ntfy_url)}" placeholder="https://ntfy.sh/my-secret-topic or your own ntfy server"></label>
+          <label class="field">Access token (if your ntfy server needs one) ${rem.ntfy_token ? '– saved' : ''}<input class="input" id="ntfyToken" type="password" placeholder="tk_…" autocomplete="off"></label>
+          <div class="row"><button class="btn" onclick="testNtfy()">Send test</button><span class="small muted">Sent between 8:00 and 21:00, each reminder once. Works without the Android app.</span></div>`}
+        </div>
+      </div></div>
+    ${window.AccountsApp && AccountsApp.lockStatus ? `<div class="card"><div class="card-head"><h2>App lock</h2><span class="chip">${AccountsApp.lockStatus() === 'on' ? '<i style="background:var(--pos)"></i>On' : 'Off'}</span></div>
+      <p class="muted" style="margin-top:0">Ask for your fingerprint, face or screen lock when opening the app.</p>
+      <button class="btn ${AccountsApp.lockStatus() === 'on' ? '' : 'primary'}" onclick="AccountsApp.setLock(${AccountsApp.lockStatus() !== 'on'}); setTimeout(() => VIEWS.settings(), 600)">${AccountsApp.lockStatus() === 'on' ? 'Turn off' : 'Turn on'}</button></div>` : ''}
+
+    ${window.AccountsApp && AccountsApp.updateInfo ? (() => { const u = JSON.parse(AccountsApp.updateInfo()); return `<div class="card"><div class="card-head"><h2>App updates</h2><span class="hint">Version ${esc(u.version)} · build ${u.build}</span></div>
+      <div class="grid">
+        <label class="check"><input type="checkbox" ${u.auto ? 'checked' : ''} onchange="AccountsApp.setAutoUpdate(this.checked)"> Check for updates automatically</label>
+        <label class="field">GitHub token ${u.hasToken ? '(saved – leave blank to keep)' : '(needed while the repo is private)'}<input class="input" id="updToken" type="password" placeholder="github_pat_…" autocomplete="off"></label>
+        <div class="row"><button class="btn primary" onclick="if (val('updToken')) AccountsApp.setUpdateToken(val('updToken')); AccountsApp.checkUpdate()">Check for updates</button>${u.hasToken ? '<button class="btn ghost small danger" onclick="AccountsApp.setUpdateToken(\'\'); VIEWS.settings()">Remove token</button>' : ''}</div>
+        <span class="small muted">${u.lastCheck ? 'Last checked ' + esc(u.lastCheck) : 'Not checked yet'}${u.latest ? ' · latest ' + esc(u.latest) : ''}</span>
+      </div></div>`; })() : ''}
+
     <div class="card"><div class="card-head"><h2>Import spreadsheet</h2></div>
       <p class="muted" style="margin-top:0">Upload your Accounts .xlsx. <b>This replaces all current data</b> (a backup is saved first in <code>/data/backups</code>). Yearly sheets are read and reconciled so balances match the spreadsheet.</p>
       <div class="row"><input type="file" id="xlsx" accept=".xlsx,.xlsm" class="input" style="flex:1"><button class="btn primary" onclick="doImport()">Import</button></div>
@@ -562,6 +593,15 @@ async function confirmTotp() { try { await api('/api/security/totp/confirm', { m
 async function disableTotp() { try { await api('/api/security/totp/disable', { method: 'POST', json: { current_password: val('curPw2') } }); toast('Two-factor turned off'); VIEWS.settings(); } catch (e) { toast(e.message, 1); } }
 async function saveLan() { try { await api('/api/security/lan', { method: 'POST', json: { enabled: $('#lanOn').checked, networks: val('lanNets'), current_password: val('curPw3') } }); toast('Saved'); await loadBoot(); VIEWS.settings(); } catch (e) { toast(e.message, 1); } }
 async function logout() { await api('/api/logout', { method: 'POST' }); location.href = '/login'; }
+async function saveReminders() {
+  const body = { notify_bills_days: val('remDays'), notify_budget: $('#remBudget').checked ? '1' : '0', notify_summary: $('#remSummary').checked ? '1' : '0' };
+  if ($('#ntfyUrl')) body.ntfy_url = val('ntfyUrl');
+  if (val('ntfyToken')) body.ntfy_token = val('ntfyToken');
+  try { await api('/api/reminders', { method: 'POST', json: body }); toast('Reminders saved'); } catch (e) { toast(e.message, 1); }
+}
+async function testNtfy() {
+  try { await api('/api/reminders/test', { method: 'POST', json: { ntfy_url: val('ntfyUrl'), ntfy_token: val('ntfyToken') } }); toast('Test sent – check your phone'); } catch (e) { toast(e.message, 1); }
+}
 function aiPreset(p) { S.aiPreset = p; VIEWS.settings(); }
 function aiOut(t) { const o = $('#aiOut'); o.style.display = t ? '' : 'none'; o.textContent = t; }
 async function aiSave(clearKey) {
@@ -707,4 +747,4 @@ document.addEventListener('keydown', e => {
 });
 
 /* ---------------------------------------------------------------- start */
-loadBoot().then(route);
+loadBoot().then(route).then(() => { if (location.search.includes('add=1')) { history.replaceState(null, '', location.pathname + location.hash); openTx(); } });

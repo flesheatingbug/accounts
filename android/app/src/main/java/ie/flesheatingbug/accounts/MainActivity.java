@@ -4,6 +4,13 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.KeyguardManager;
+import android.hardware.biometrics.BiometricPrompt;
+import android.os.CancellationSignal;
+import android.provider.Settings;
+import android.view.WindowInsets;
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Context;
@@ -80,6 +87,8 @@ public class MainActivity extends Activity {
     private static final String LOCAL_HOST = "accounts.local";
     private static final int REQ_FILE = 42;
     private static final String TAG = "AccountsApp";
+    private static final int REQ_UNLOCK = 43;
+    static final String ACTION_ADD = "ie.flesheatingbug.accounts.ADD";
 
     private static final int BG = Color.parseColor("#0F1115");
     private static final int SURFACE = Color.parseColor("#1E222B");
@@ -97,6 +106,11 @@ public class MainActivity extends Activity {
     private ProgressBar progress;
     private ValueCallback<Uri[]> fileCallback;
     private volatile PyObject backend;   // android_entry module, phone-only mode
+    private String pendingJs;            // run once the page has loaded (notification / shortcut targets)
+    private boolean pageReady;
+    private View lockView;
+    private long pausedAt;
+    private boolean unlocking;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -105,6 +119,20 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
         setContentView(root);
+        edgeToEdge();
+        root.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
+            @Override
+            public void onChildViewAdded(View parent, View child) {
+                if (lockView != null && child != lockView) ui.post(() -> { if (lockView != null) lockView.bringToFront(); });
+            }
+
+            @Override
+            public void onChildViewRemoved(View parent, View child) {
+            }
+        });
+        Notify.channels(this);
+        Notify.schedule(this);
+        takeIntent(getIntent());
 
         String mode = prefs.getString(KEY_MODE, null);
         if (mode == null && prefs.getString(KEY_URL, null) != null) mode = "server"; // upgrade from 1.x
@@ -116,7 +144,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ setup screen
     private void showSetup(String error) {
         destroyWeb();
-        root.removeAllViews();
+        clearRoot();
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -218,7 +246,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ phone-only mode
     private void startLocal(Bundle state) {
         destroyWeb();
-        root.removeAllViews();
+        clearRoot();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
@@ -329,7 +357,7 @@ public class MainActivity extends Activity {
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     private void showWeb(String url, boolean local, Bundle state) {
         destroyWeb();
-        root.removeAllViews();
+        clearRoot();
         final Uri base = Uri.parse(url);
 
         if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0 || getResources().getBoolean(R.bool.webview_debug))
@@ -378,6 +406,8 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String u) {
                 if (progress != null) progress.setVisibility(View.GONE);
                 CookieManager.getInstance().flush();
+                pageReady = true;
+                runPending();
             }
         });
 
@@ -445,7 +475,10 @@ public class MainActivity extends Activity {
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(progress, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(3)));
 
+        pageReady = false;
         if (state == null || web.restoreState(state) == null) web.loadUrl(url + "/");
+        askNotificationPermission();
+        if (Updater.dueForLaunchCheck(this)) ui.postDelayed(() -> checkForUpdate(false), 4000);
     }
 
     private static boolean sameOrigin(Uri a, Uri b) {
@@ -472,7 +505,7 @@ public class MainActivity extends Activity {
     private void showError(String detail) {
         String url = prefs.getString(KEY_URL, "");
         destroyWeb();
-        root.removeAllViews();
+        clearRoot();
 
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -498,7 +531,7 @@ public class MainActivity extends Activity {
 
     private void showFatal(String title, String detail) {
         destroyWeb();
-        root.removeAllViews();
+        clearRoot();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
@@ -554,6 +587,85 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String notifyStatus() {
+            return Notify.allowed(MainActivity.this) ? "on" : "off";
+        }
+
+        @JavascriptInterface
+        public void requestNotifications() {
+            ui.post(() -> {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        && !prefs.getBoolean("asked_notify_twice", false)) {
+                    prefs.edit().putBoolean("asked_notify_twice", true).apply();
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
+                } else {
+                    Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                    startActivity(i);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void checkNow() {
+            pool.execute(() -> {
+                try {
+                    if (!Notify.allowed(MainActivity.this)) {
+                        toast("Notifications are off for Accounts - press Allow first.");
+                        return;
+                    }
+                    int n = Notify.checkReminders(MainActivity.this);
+                    toast(n == 0 ? "No new reminders right now." : n + " reminder" + (n == 1 ? "" : "s") + " sent.");
+                } catch (Exception e) {
+                    toast("Couldn't check: " + e.getMessage());
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String lockStatus() {
+            return lockEnabled() ? "on" : "off";
+        }
+
+        @JavascriptInterface
+        public void setLock(boolean on) {
+            ui.post(() -> {
+                if (on && !getSystemService(KeyguardManager.class).isDeviceSecure()) {
+                    toast("Set up a screen lock (PIN, pattern or fingerprint) on your phone first.");
+                    return;
+                }
+                prefs.edit().putBoolean("app_lock", on).apply();
+                toast(on ? "App lock on" : "App lock off");
+            });
+        }
+
+        @JavascriptInterface
+        public String updateInfo() {
+            try {
+                return Updater.info(MainActivity.this);
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public void setAutoUpdate(boolean on) {
+            prefs.edit().putBoolean("update_auto", on).apply();
+        }
+
+        @JavascriptInterface
+        public void setUpdateToken(String token) {
+            prefs.edit().putString("update_token", token == null ? "" : token.trim()).apply();
+        }
+
+        @JavascriptInterface
+        public void checkUpdate() {
+            ui.post(() -> {
+                toast("Checking for updates…");
+                checkForUpdate(true);
+            });
+        }
+
+        @JavascriptInterface
         public void saveFile(String name, String mime, String b64) {
             pool.execute(() -> saveToDownloads(name, mime, Base64.decode(b64, Base64.DEFAULT)));
         }
@@ -584,6 +696,205 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------------------------ system bars, intents, permissions
+    /** Draw behind the status/navigation bars ourselves and pad the content so nothing sits under them. */
+    @SuppressWarnings("deprecation")
+    private void edgeToEdge() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        root.setOnApplyWindowInsetsListener((v, ins) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets i = ins.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                v.setPadding(i.left, i.top, i.right, i.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            v.setPadding(ins.getSystemWindowInsetLeft(), ins.getSystemWindowInsetTop(),
+                    ins.getSystemWindowInsetRight(), ins.getSystemWindowInsetBottom());
+            return ins.consumeSystemWindowInsets();
+        });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        takeIntent(intent);
+        if (pageReady) runPending();
+    }
+
+    /** Notification taps carry a page (#/recurring…), the shortcut opens "add transaction". */
+    private void takeIntent(Intent i) {
+        if (i == null) return;
+        if (ACTION_ADD.equals(i.getAction())) {
+            pendingJs = "setTimeout(function(){ if (window.openTx) openTx(); }, 300)";
+        } else if (i.getStringExtra("hash") != null) {
+            pendingJs = "location.hash = " + JSONObject.quote(i.getStringExtra("hash"));
+        }
+        if (i.getBooleanExtra("update", false)) ui.postDelayed(() -> checkForUpdate(true), 800);
+        i.removeExtra("hash");
+        i.removeExtra("update");
+        i.setAction(null);
+    }
+
+    /** Remove the current screen but keep the lock overlay. */
+    private void clearRoot() {
+        for (int i = root.getChildCount() - 1; i >= 0; i--) {
+            if (root.getChildAt(i) != lockView) root.removeViewAt(i);
+        }
+    }
+
+    private void runPending() {
+        if (pendingJs != null && web != null) {
+            web.evaluateJavascript(pendingJs, null);
+            pendingJs = null;
+        }
+    }
+
+    private void askNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked_notify", false)
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("asked_notify", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
+        }
+    }
+
+    // ------------------------------------------------------------------ app lock
+    private boolean lockEnabled() {
+        return prefs.getBoolean("app_lock", false);
+    }
+
+    private void showLock() {
+        if (lockView != null) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setBackgroundColor(BG);
+        box.setClickable(true);
+        TextView logo = text("€", 26, Color.WHITE, true);
+        logo.setGravity(Gravity.CENTER);
+        logo.setBackground(rounded(ACCENT, ACCENT, 16));
+        box.addView(logo, new LinearLayout.LayoutParams(dp(60), dp(60)));
+        TextView t = text("Accounts is locked", 18, TEXT, true);
+        t.setPadding(0, dp(18), 0, dp(18));
+        box.addView(t);
+        Button b = button("Unlock", true);
+        b.setOnClickListener(v -> promptUnlock());
+        box.addView(b, new LinearLayout.LayoutParams(dp(200), dp(48)));
+        lockView = box;
+        root.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        promptUnlock();
+    }
+
+    private void unlocked() {
+        unlocking = false;
+        if (lockView != null) {
+            root.removeView(lockView);
+            lockView = null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void promptUnlock() {
+        if (unlocking) return;
+        unlocking = true;
+        KeyguardManager km = getSystemService(KeyguardManager.class);
+        if (!km.isDeviceSecure()) { // screen lock removed since the app lock was turned on
+            unlocked();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            BiometricPrompt.Builder b = new BiometricPrompt.Builder(this).setTitle("Unlock Accounts");
+            if (Build.VERSION.SDK_INT >= 30) {
+                b.setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                        | android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+            } else if (Build.VERSION.SDK_INT >= 29) {
+                b.setDeviceCredentialAllowed(true);
+            } else {
+                b.setNegativeButton("Cancel", getMainExecutor(), (d, w) -> unlocking = false);
+            }
+            b.build().authenticate(new CancellationSignal(), getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
+                @Override
+                public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                    unlocked();
+                }
+
+                @Override
+                public void onAuthenticationError(int code, CharSequence msg) {
+                    unlocking = false;
+                }
+            });
+        } else {
+            Intent i = km.createConfirmDeviceCredentialIntent("Unlock Accounts", null);
+            if (i == null) unlocked();
+            else startActivityForResult(i, REQ_UNLOCK);
+        }
+    }
+
+    // ------------------------------------------------------------------ updates
+    private void checkForUpdate(boolean manual) {
+        pool.execute(() -> {
+            try {
+                Updater.Release r = Updater.latest(this);
+                if (Updater.isNewer(this, r)) ui.post(() -> offerUpdate(r));
+                else if (manual) toast("You're on the latest version (" + Updater.currentVersion(this) + ").");
+            } catch (Exception e) {
+                if (manual) toast(e.getMessage());
+            }
+        });
+    }
+
+    private void offerUpdate(Updater.Release r) {
+        if (isFinishing()) return;
+        String notes = r.notes == null ? "" : r.notes.replaceAll("(?m)^#+ *", "").replace("**", "").trim();
+        if (notes.length() > 600) notes = notes.substring(0, 600) + "…";
+        new AlertDialog.Builder(this)
+                .setTitle("Update to " + r.tag + "?")
+                .setMessage("You have " + Updater.currentVersion(this) + ".\n\n" + notes)
+                .setPositiveButton("Update", (d, w) -> startUpdate(r))
+                .setNegativeButton("Later", null)
+                .show();
+    }
+
+    private void startUpdate(Updater.Release r) {
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Allow updates")
+                    .setMessage("Android needs your OK for Accounts to install its own updates. Turn on \"Allow from this source\", come back, and press Update again.")
+                    .setPositiveButton("Open settings", (d, w) -> startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName()))))
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(16), dp(24), dp(8));
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        box.addView(bar);
+        TextView pct = text("Downloading…", 13, TEXT2, false);
+        box.addView(pct);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("Downloading " + r.tag).setView(box).setCancelable(false).show();
+        pool.execute(() -> {
+            try {
+                File apk = Updater.download(this, r, p -> ui.post(() -> {
+                    bar.setProgress(p);
+                    pct.setText(p + "%");
+                }));
+                ui.post(dlg::dismiss);
+                Updater.install(this, apk);
+            } catch (Exception e) {
+                ui.post(dlg::dismiss);
+                toast("Update failed: " + e.getMessage());
+            }
+        });
+    }
+
     // ------------------------------------------------------------------ lifecycle
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
@@ -597,6 +908,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_UNLOCK) {
+            if (resultCode == RESULT_OK) unlocked();
+            else unlocking = false;
+            return;
+        }
         if (requestCode != REQ_FILE || fileCallback == null) return;
         Uri[] result = null;
         if (resultCode == RESULT_OK && data != null && data.getData() != null) result = new Uri[]{data.getData()};
@@ -613,6 +929,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (!unlocking) pausedAt = System.currentTimeMillis();
         CookieManager.getInstance().flush();
         if (web != null) web.onPause();
     }
@@ -620,6 +937,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (lockEnabled() && lockView == null && !unlocking
+                && (pausedAt == 0 || System.currentTimeMillis() - pausedAt > 60_000)) {
+            showLock();
+        }
         if (web != null) web.onResume();
     }
 

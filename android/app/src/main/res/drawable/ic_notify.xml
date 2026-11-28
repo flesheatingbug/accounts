@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status-bar icon: white euro sign -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="2.2" android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M17,6.5 C15.8,5.5 14.4,5 13,5 C9.1,5 6.5,8.1 6.5,12 C6.5,15.9 9.1,19 13,19 C14.4,19 15.8,18.5 17,17.5" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M4,10.5 L13,10.5 M4,13.5 L13,13.5" />
+</vector>

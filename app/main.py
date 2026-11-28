@@ -7,7 +7,9 @@ import os
 import secrets
 import sqlite3
 import tempfile
+import threading
 import time
+import urllib.request
 from collections import defaultdict
 from functools import wraps
 
@@ -652,6 +654,7 @@ def dashboard():
         networth=_networth_series(),
         recent=_tx_rows("1=1", (), 8),
         recurring=_recurring()["monthly_total"],
+        upcoming=upcoming(14),
     )
 
 
@@ -833,6 +836,182 @@ def _recurring():
         "monthly_total": round(sum(i["monthly"] for i in active if i["monthly"] < 0), 2),
         "monthly_income": round(sum(i["monthly"] for i in active if i["monthly"] > 0), 2),
     }
+
+
+# ---------------------------------------------------------------- reminders & notifications
+REMINDER_DEFAULTS = {"notify_bills_days": "3", "notify_budget": "1", "notify_summary": "1",
+                     "ntfy_url": "", "ntfy_token": ""}
+
+
+def reminder_settings():
+    return {k: db.setting(k, v) for k, v in REMINDER_DEFAULTS.items()}
+
+
+def _when(days):
+    if days < 0:
+        return f"{-days} day{'s' if days != -1 else ''} overdue"
+    return {0: "today", 1: "tomorrow"}.get(days, f"in {days} days")
+
+
+def upcoming(days_ahead=14, overdue_days=7):
+    today = dt.date.today()
+    out = []
+    for i in _recurring()["items"]:
+        if i["stale"] or abs(i["amount"]) < 0.005:
+            continue
+        due = dt.date.fromisoformat(i["next_due"])
+        delta = (due - today).days
+        if -overdue_days <= delta <= days_ahead:
+            out.append({**i, "days": delta, "when": _when(delta)})
+    out.sort(key=lambda x: (x["next_due"], x["amount"]))
+    return out
+
+
+def money_text(v):
+    cur = os.environ.get("CURRENCY", "EUR")
+    sym = {"EUR": "€", "GBP": "£", "USD": "$"}.get(cur, cur + " ")
+    return f"{'-' if v < 0 else ''}{sym}{abs(v):,.2f}"
+
+
+def build_notifications():
+    """Things worth a phone notification right now. Each has a stable key so it's only sent once."""
+    cfg = reminder_settings()
+    today = dt.date.today()
+    items = []
+    days = int(cfg["notify_bills_days"] or 0)
+    if days > 0:
+        for u in upcoming(days, overdue_days=0):
+            if u["amount"] > 0:
+                continue
+            label = u["description"] or u["category"]
+            kind = "bill"
+            items.append({
+                "key": f"{kind}:{u['category']}:{label}:{u['next_due']}",
+                "title": f"{label} {'expected' if kind == 'income' else 'due'} {u['when']}",
+                "body": f"{money_text(abs(u['amount']))} · {u['category']} · {u['repeat']}",
+                "hash": "#/recurring",
+            })
+    if cfg["notify_budget"] == "1":
+        month = today.strftime("%Y-%m")
+        spent = defaultdict(float)
+        for r in tx_nets("substr(t.date,1,7)=?", (month,)):
+            spent[r["category"]] -= r["net"]
+        for c in con().execute("SELECT name, budget FROM categories WHERE budget > 0"):
+            s_ = spent.get(c["name"], 0)
+            for level in (100, 80):
+                if s_ >= c["budget"] * level / 100:
+                    items.append({
+                        "key": f"budget:{c['name']}:{month}:{level}",
+                        "title": f"{c['name']}: {'over' if level == 100 else '80% of'} budget",
+                        "body": f"{money_text(s_)} of {money_text(c['budget'])} spent this month",
+                        "hash": "#/monthly",
+                    })
+                    break
+    if cfg["notify_summary"] == "1" and today.day <= 7:
+        prev = (today.replace(day=1) - dt.timedelta(days=1))
+        pm = prev.strftime("%Y-%m")
+        rows = tx_nets("substr(t.date,1,7)=?", (pm,))
+        if rows:
+            inc = sum(r["net"] for r in rows if r["net"] > 0)
+            sp = -sum(r["net"] for r in rows if r["net"] < 0)
+            items.append({
+                "key": f"summary:{pm}",
+                "title": f"{prev:%B}: {'saved' if inc >= sp else 'overspent by'} {money_text(abs(inc - sp))}",
+                "body": f"Spent {money_text(sp)} · income {money_text(inc)}",
+                "hash": f"#/monthly/{pm}",
+            })
+    return items
+
+
+@app.get("/api/upcoming")
+@require_auth
+def api_upcoming():
+    items = upcoming(int(request.args.get("days", 14)))
+    return jsonify(items=items, total_out=round(sum(i["amount"] for i in items if i["amount"] < 0 and i["days"] >= 0), 2),
+                   total_in=round(sum(i["amount"] for i in items if i["amount"] > 0 and i["days"] >= 0), 2))
+
+
+@app.get("/api/notifications")
+@require_auth
+def api_notifications():
+    return jsonify(items=build_notifications())
+
+
+@app.get("/api/reminders")
+@require_auth
+def reminders_get():
+    cfg = reminder_settings()
+    cfg["ntfy_token"] = "set" if cfg["ntfy_token"] else ""
+    return jsonify(cfg)
+
+
+@app.post("/api/reminders")
+@require_auth
+def reminders_save():
+    d = request.get_json(silent=True) or {}
+    for k in ("notify_bills_days", "notify_budget", "notify_summary", "ntfy_url"):
+        if k in d:
+            db.set_setting(k, str(d[k]).strip())
+    if d.get("ntfy_token"):
+        db.set_setting("ntfy_token", d["ntfy_token"].strip())
+    if d.get("clear_ntfy_token"):
+        db.set_setting("ntfy_token", None)
+    return jsonify(ok=True)
+
+
+def _ntfy_send(title, body, url=None, token=None, click=None):
+    url = url or db.setting("ntfy_url")
+    if not url:
+        raise ValueError("No ntfy topic URL set")
+    headers = {"Title": title, "Tags": "moneybag", "Priority": "default"}
+    token = token or db.setting("ntfy_token")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if click:
+        headers["Click"] = click
+    try:  # HTTP headers are latin-1; ntfy accepts RFC 2047 encoded titles for anything else
+        title.encode("latin-1")
+    except UnicodeEncodeError:
+        headers["Title"] = "=?UTF-8?B?" + __import__("base64").b64encode(title.encode()).decode() + "?="
+    req = urllib.request.Request(url, data=body.encode(), headers=headers, method="POST")
+    from .ai import _SSL
+    with urllib.request.urlopen(req, timeout=20, context=_SSL if url.startswith("https") else None) as r:
+        return r.status
+
+
+@app.post("/api/reminders/test")
+@require_auth
+def reminders_test():
+    d = request.get_json(silent=True) or {}
+    try:
+        _ntfy_send("Accounts test", "Notifications are working 🎉", d.get("ntfy_url") or None, d.get("ntfy_token") or None)
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=f"Couldn't send: {e}"), 400
+    return jsonify(ok=True)
+
+
+def _push_loop():
+    """Server only: send due notifications to ntfy (8:00-21:00, each once)."""
+    time.sleep(30)
+    while True:
+        try:
+            now = dt.datetime.now()
+            with app.app_context():
+                if db.setting("ntfy_url") and 8 <= now.hour < 21:
+                    sent = json.loads(db.setting("ntfy_sent", "[]"))
+                    for n in build_notifications():
+                        if n["key"] in sent:
+                            continue
+                        _ntfy_send(n["title"], n["body"])
+                        sent.append(n["key"])
+                    db.set_setting("ntfy_sent", json.dumps(sent[-300:]))
+        except Exception as e:  # noqa: BLE001
+            app.logger.warning("ntfy push failed: %s", e)
+        time.sleep(1800)
+
+
+if os.environ.get("ACCOUNTS_EMBEDDED") != "1" and os.environ.get("ACCOUNTS_NO_PUSH") != "1":
+    threading.Thread(target=_push_loop, daemon=True, name="ntfy-push").start()
 
 
 @app.get("/api/recurring")

@@ -21,6 +21,7 @@ def start(files_dir, currency="EUR", locale="en-IE"):
         data = os.path.join(files_dir, "data")
         os.makedirs(data, exist_ok=True)
         os.environ["DATA_DIR"] = data
+        os.environ["ACCOUNTS_EMBEDDED"] = "1"   # no server-side ntfy thread on the phone
         os.environ.setdefault("CURRENCY", currency)
         os.environ.setdefault("LOCALE", locale)
         from app.main import app  # noqa: E402  (DATA_DIR must be set first)
@@ -67,6 +68,11 @@ class Resp:
             self._resp.close()
         except Exception:  # noqa: BLE001
             pass
+
+
+def get_json(path):
+    """Convenience for background jobs: GET path and return the body as text."""
+    return request("GET", path).all_bytes().decode("utf-8", "replace")
 
 
 def request(method, path, headers_json="{}", body_kind="none", payload=""):
