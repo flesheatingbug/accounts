@@ -21,7 +21,8 @@ jobs:
       - name: Build APK
         run: |
           rm -rf android/app/src/main/python/app && cp -r app android/app/src/main/python/app
-          cd android && gradle assembleRelease --no-daemon
+          cd android && gradle assembleDebug --no-daemon
+          pip install websocket-client
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

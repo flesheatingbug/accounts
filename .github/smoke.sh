@@ -2,7 +2,7 @@
 # Install the APK, choose phone-only mode, and report what's on screen.
 set -x
 mkdir -p smoke
-APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
+APK=$(ls android/app/build/outputs/apk/debug/*.apk | head -1)
 adb install -r "$APK"
 adb logcat -c
 adb shell am start -n ie.flesheatingbug.accounts/.MainActivity
@@ -22,6 +22,22 @@ else:
     print('NOT FOUND', sys.argv[1])
 PY
 }
+page() {  # run JS in the app's WebView via DevTools and print the result
+  PID=$(adb shell pidof ie.flesheatingbug.accounts | tr -d '\r')
+  adb forward tcp:9222 localabstract:webview_devtools_remote_$PID >/dev/null
+  python3 - "$1" <<'PY'
+import json, sys, urllib.request, websocket
+tabs = json.load(urllib.request.urlopen('http://127.0.0.1:9222/json'))
+page = next((t for t in tabs if t.get('type') == 'page'), None)
+if not page: print('NO PAGE', tabs); sys.exit()
+ws = websocket.create_connection(page['webSocketDebuggerUrl'], timeout=60)
+ws.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {'expression': sys.argv[1], 'awaitPromise': True, 'returnByValue': True}}))
+while True:
+    r = json.loads(ws.recv())
+    if r.get('id') == 1: break
+print('PAGE:', json.dumps(r.get('result', {}).get('result', {}).get('value', r))[:4000])
+PY
+}
 texts() {
   adb shell uiautomator dump /sdcard/ui.xml >/dev/null; adb pull /sdcard/ui.xml "smoke/$1.xml" >/dev/null
   python3 -c "import re,sys,html;x=open('smoke/$1.xml',encoding='utf-8').read();t=[html.unescape(a or b) for a,b in re.findall(r'text=\"([^\"]+)\"|content-desc=\"([^\"]+)\"',x)];print('SCREEN $1:',' | '.join(t)[:3000])"
@@ -31,16 +47,20 @@ texts 01-setup
 tap_text "Use on this phone"
 sleep 45
 texts 02-local-overview
-adb shell input tap 540 2280   # roughly the "+" FAB area on a 1080x2400 screen
-sleep 3
-texts 03-after-tap
-adb shell am start -a android.intent.action.VIEW -n ie.flesheatingbug.accounts/.MainActivity >/dev/null
-adb shell input keyevent KEYCODE_BACK
-sleep 2
+page "location.href + ' || ' + document.body.innerText.slice(0, 1500)"
+page "fetch('/api/bootstrap').then(r => r.status + ' ' + r.headers.get('content-type')).catch(e => 'ERR ' + e)"
+page "fetch('/api/transactions', {method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'accounts'}, body: JSON.stringify({date:'2026-11-28', category:'Food', description:'SmokeTest', entries:[{account_id:1, amount:-1}]})}).then(r => r.status + ' ' + r.headers.get('content-type')).then(x => x).catch(e => 'ERR ' + e)"
+page "fetch('/api/accounts', {method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'accounts'}, body: JSON.stringify({name:'Wallet', opening_balance: 50})}).then(r => r.text()).catch(e => 'ERR ' + e)"
+page "fetch('/api/transactions', {method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'accounts'}, body: JSON.stringify({date:'2026-11-28', category:'Food', description:'SmokeTest', entries:[{account_id:1, amount:-1}]})}).then(r => r.text()).catch(e => 'ERR ' + e)"
+page "(async () => { location.hash = '#/transactions'; await new Promise(r => setTimeout(r, 2500)); return document.body.innerText.slice(0, 800); })()"
+page "(async () => { location.hash = '#/analysis'; await new Promise(r => setTimeout(r, 2500)); return document.body.innerText.slice(0, 600); })()"
+page "(async () => { const fd = new FormData(); fd.append('file', new Blob(['junk']), 'x.db'); const r = await fetch('/api/restore', {method:'POST', body: fd, headers:{'X-Requested-With':'accounts'}}); return r.status + ' ' + await r.text(); })()"
+texts 03-after
 adb shell am force-stop ie.flesheatingbug.accounts
 adb shell am start -n ie.flesheatingbug.accounts/.MainActivity
 sleep 20
 texts 04-relaunch
-adb logcat -d | grep -iE "python|chromium|AndroidRuntime|accounts|FATAL" | tail -150 > smoke/logcat.txt
+page "document.body.innerText.slice(0, 600)"
+adb logcat -d | grep -iE "python|chromium|AndroidRuntime|AccountsApp|FATAL" | tail -150 > smoke/logcat.txt
 echo "----- LOGCAT (filtered) -----"; tail -80 smoke/logcat.txt
 exit 0

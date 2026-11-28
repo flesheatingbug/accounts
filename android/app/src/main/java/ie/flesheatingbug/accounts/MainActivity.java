@@ -9,6 +9,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -21,6 +22,7 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.text.InputType;
 import android.util.Base64;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -77,6 +79,7 @@ public class MainActivity extends Activity {
     private static final String LOCAL_ORIGIN = "https://accounts.local";
     private static final String LOCAL_HOST = "accounts.local";
     private static final int REQ_FILE = 42;
+    private static final String TAG = "AccountsApp";
 
     private static final int BG = Color.parseColor("#0F1115");
     private static final int SURFACE = Color.parseColor("#1E222B");
@@ -261,10 +264,12 @@ public class MainActivity extends Activity {
             String mime = r.callAttr("mimetype").toString();
             String charset = r.callAttr("charset").toString();
             byte[] body = r.callAttr("all_bytes").toJava(byte[].class);
+            if (status >= 500) Log.e(TAG, "GET " + path + " -> " + status + ": " + new String(body, 0, Math.min(body.length, 2000)));
             if (status >= 300 && status < 400) status = 200; // WebResourceResponse can't carry redirects
             return new WebResourceResponse(mime, charset, status, reason.isEmpty() ? "OK" : reason, headers,
                     new ByteArrayInputStream(body));
         } catch (Throwable e) {
+            Log.e(TAG, "intercept failed: " + path, e);
             byte[] msg = ("Error: " + e).getBytes();
             return new WebResourceResponse("text/plain", "utf-8", 500, "Error", null, new ByteArrayInputStream(msg));
         }
@@ -275,7 +280,16 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void request(final int id, final String method, final String path, final String headersJson,
                             final String kind, final String payload) {
-            pool.execute(() -> {
+            try {
+                pool.execute(() -> handle(id, method, path, headersJson, kind, payload));
+            } catch (Throwable e) {
+                Log.e(TAG, "bridge request could not be queued", e);
+                fail(id, e);
+            }
+        }
+
+        private void handle(int id, String method, String path, String headersJson, String kind, String payload) {
+            {
                 try {
                     PyObject r = localCall(method, path, headersJson, kind, payload);
                     int status = r.callAttr("status").toInt();
@@ -289,11 +303,16 @@ public class MainActivity extends Activity {
                         js(id, status, headers, chunk.toString(), false);
                     }
                 } catch (Throwable e) {
-                    String msg = JSONObject.quote(String.valueOf(e));
-                    ui.post(() -> {
-                        if (web != null) web.evaluateJavascript("window.__alError(" + id + "," + msg + ")", null);
-                    });
+                    Log.e(TAG, "bridge request failed: " + method + " " + path, e);
+                    fail(id, e);
                 }
+            }
+        }
+
+        private void fail(int id, Throwable e) {
+            String msg = JSONObject.quote(String.valueOf(e));
+            ui.post(() -> {
+                if (web != null) web.evaluateJavascript("window.__alError(" + id + "," + msg + ")", null);
             });
         }
 
@@ -313,6 +332,7 @@ public class MainActivity extends Activity {
         root.removeAllViews();
         final Uri base = Uri.parse(url);
 
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) WebView.setWebContentsDebuggingEnabled(true);
         web = new WebView(this);
         web.setBackgroundColor(BG);
         WebSettings s = web.getSettings();
