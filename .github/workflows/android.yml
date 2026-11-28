@@ -4,10 +4,11 @@ on:
   push:
     branches: [main]
     paths: ['android/**', 'app/**', '.github/workflows/android.yml']
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # needed to publish releases on version tags
 
 jobs:
   apk:
@@ -35,3 +36,24 @@ jobs:
         with:
           name: accounts-android
           path: android/app/build/outputs/apk/release/*.apk
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cp android/app/build/outputs/apk/release/*.apk "accounts-${TAG}.apk"
+          cat > notes.md <<'NOTES'
+          ## Accounts for Android
+
+          **Install:** download `accounts-*.apk` below on your phone and open it. Allow your browser or file manager to install apps if Android asks.
+          It installs over earlier versions and keeps your data and settings.
+
+          **On first launch, choose:**
+          - **On this phone:** works with no server or internet, and your data is stored on the phone.
+          - **Connect to my server:** uses your self-hosted Accounts server.
+
+          **Moving data between phone and server:** Settings → *Download database backup* on one, then Settings → *Restore a backup* on the other.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" "accounts-${TAG}.apk" --title "Accounts ${TAG}" --notes-file notes.md
