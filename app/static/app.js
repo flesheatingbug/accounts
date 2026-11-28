@@ -637,6 +637,7 @@ VIEWS.settings = async function () {
         <div class="row"><a class="btn" href="/api/export.csv">Export CSV</a><a class="btn" href="/api/backup">Download database backup</a></div>
         <div class="row"><span>Theme</span><div class="seg"><button class="${theme === 'dark' ? 'on' : ''}" onclick="setTheme('dark')">Dark</button><button class="${theme === 'light' ? 'on' : ''}" onclick="setTheme('light')">Light</button></div></div>
         ${sec.password_set && sec.access !== 'lan' ? '<div><button class="btn" onclick="logout()">Sign out</button></div>' : ''}
+        ${window.AccountsApp && AccountsApp.openAppSettings ? '<div><button class="btn" onclick="AccountsApp.openAppSettings()">App settings (updates, lock, server)</button></div>' : ''}
         ${window.AccountsApp ? `<div><button class="btn" onclick="AccountsApp.changeServer()">${AccountsApp.mode && AccountsApp.mode() === 'local' ? 'Phone-only mode · switch to server' : 'Change server / use phone-only'}</button></div>` : ''}
       </div></div>
   </div>`;

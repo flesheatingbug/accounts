@@ -3,4 +3,6 @@
     <string name="app_name">Accounts</string>
     <string name="shortcut_add">Add</string>
     <string name="shortcut_add_long">Add transaction</string>
+    <string name="shortcut_settings">App settings</string>
+    <string name="shortcut_settings_long">App settings and updates</string>
 </resources>

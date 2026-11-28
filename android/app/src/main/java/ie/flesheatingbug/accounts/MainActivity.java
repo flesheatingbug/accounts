@@ -89,6 +89,8 @@ public class MainActivity extends Activity {
     private static final String TAG = "AccountsApp";
     private static final int REQ_UNLOCK = 43;
     static final String ACTION_ADD = "ie.flesheatingbug.accounts.ADD";
+    static final String ACTION_SETTINGS = "ie.flesheatingbug.accounts.SETTINGS";
+    private boolean serverChecked;
 
     private static final int BG = Color.parseColor("#0F1115");
     private static final int SURFACE = Color.parseColor("#1E222B");
@@ -411,6 +413,10 @@ public class MainActivity extends Activity {
                 CookieManager.getInstance().flush();
                 pageReady = true;
                 runPending();
+                if (!local && !serverChecked) {
+                    serverChecked = true;
+                    checkServerVersion();
+                }
             }
         });
 
@@ -590,6 +596,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void openAppSettings() {
+            ui.post(MainActivity.this::showAppSettings);
+        }
+
+        @JavascriptInterface
         public String backendVersion() {
             return getString(R.string.backend_version);
         }
@@ -738,7 +749,9 @@ public class MainActivity extends Activity {
     /** Notification taps carry a page (#/recurring…), the shortcut opens "add transaction". */
     private void takeIntent(Intent i) {
         if (i == null) return;
-        if (ACTION_ADD.equals(i.getAction())) {
+        if (ACTION_SETTINGS.equals(i.getAction())) {
+            ui.postDelayed(this::showAppSettings, 300);
+        } else if (ACTION_ADD.equals(i.getAction())) {
             pendingJs = "setTimeout(function(){ if (window.openTx) openTx(); }, 300)";
         } else if (i.getStringExtra("hash") != null) {
             pendingJs = "location.hash = " + JSONObject.quote(i.getStringExtra("hash"));
@@ -769,6 +782,134 @@ public class MainActivity extends Activity {
             prefs.edit().putBoolean("asked_notify", true).apply();
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
         }
+    }
+
+    // ------------------------------------------------------------------ native app settings (work with any server version)
+    private void checkServerVersion() {
+        final String base = prefs.getString(KEY_URL, "");
+        pool.execute(() -> {
+            String server = null;
+            try {
+                java.net.HttpURLConnection con = (java.net.HttpURLConnection) new java.net.URL(base + "/api/version").openConnection();
+                con.setConnectTimeout(10000);
+                con.setReadTimeout(10000);
+                int code = con.getResponseCode();
+                if (code == 200) server = new JSONObject(Backend.readAll(con.getInputStream())).optString("version", "");
+                else if (code != 404) return; // unreachable / other trouble: the page already shows it
+                con.disconnect();
+            } catch (Exception e) {
+                return;
+            }
+            String bundled = getString(R.string.backend_version);
+            if (server == null || verNum(server) < verNum(bundled)) {
+                final String s = server == null ? "older than 2.2.1" : server;
+                ui.post(() -> {
+                    if (isFinishing()) return;
+                    new AlertDialog.Builder(this)
+                            .setTitle("Your server needs updating")
+                            .setMessage("Your Accounts server is version " + s + " but this app is " + bundled
+                                    + ". Pages come from the server, so newer screens and fixes won't show until you rebuild it: "
+                                    + "in Dockhand, redeploy the accounts stack with a rebuild (or run docker compose up -d --build).\n\n"
+                                    + "App updates, app lock and the server address are always in App settings.")
+                            .setPositiveButton("OK", null)
+                            .setNeutralButton("App settings", (d, w) -> showAppSettings())
+                            .show();
+                });
+            }
+        });
+    }
+
+    private static long verNum(String v) {
+        long n = 0;
+        String[] parts = v.replaceFirst("^v", "").split("[.-]");
+        for (int i = 0; i < 3; i++) {
+            long p = 0;
+            if (i < parts.length) {
+                try {
+                    p = Long.parseLong(parts[i].replaceAll("\\D.*", ""));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            n = n * 1000 + p;
+        }
+        return n;
+    }
+
+    /** Native settings for the app itself, independent of the pages the server sends. */
+    void showAppSettings() {
+        if (isFinishing()) return;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(8), dp(22), dp(4));
+
+        String mode = Backend.mode(this);
+        TextView where = text("local".equals(mode) ? "Mode: on this phone" : "Server: " + prefs.getString(KEY_URL, "-"), 13, TEXT2, false);
+        box.addView(where);
+        Button sw = button("Change server / phone-only", false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        lp.topMargin = dp(8);
+        box.addView(sw, lp);
+
+        TextView h = text("App updates · " + Updater.currentVersion(this) + " (build " + Updater.currentBuild(this) + ")", 15, TEXT, true);
+        h.setPadding(0, dp(18), 0, dp(6));
+        box.addView(h);
+        android.widget.CheckBox auto = new android.widget.CheckBox(this);
+        auto.setText("Check for updates automatically");
+        auto.setTextColor(TEXT);
+        auto.setChecked(Updater.auto(this));
+        box.addView(auto);
+        final EditText token = new EditText(this);
+        boolean hasToken = !prefs.getString("update_token", "").isEmpty();
+        token.setHint(hasToken ? "GitHub token saved (type to replace)" : "GitHub token (github_pat_…) while repo is private");
+        token.setSingleLine(true);
+        token.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        token.setTextColor(TEXT);
+        token.setHintTextColor(TEXT2);
+        box.addView(token, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        Button check = button("Check for updates", true);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        lp2.topMargin = dp(8);
+        box.addView(check, lp2);
+
+        TextView h2 = text("Security", 15, TEXT, true);
+        h2.setPadding(0, dp(18), 0, dp(4));
+        box.addView(h2);
+        android.widget.CheckBox lock = new android.widget.CheckBox(this);
+        lock.setText("App lock (fingerprint / screen lock)");
+        lock.setTextColor(TEXT);
+        lock.setChecked(lockEnabled());
+        box.addView(lock);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        AlertDialog dlg = new AlertDialog.Builder(this).setTitle("App settings").setView(sv)
+                .setPositiveButton("Done", null).create();
+
+        Runnable save = () -> {
+            prefs.edit().putBoolean("update_auto", auto.isChecked()).apply();
+            String t = token.getText().toString().trim();
+            if (!t.isEmpty()) prefs.edit().putString("update_token", t).apply();
+        };
+        sw.setOnClickListener(v -> {
+            save.run();
+            dlg.dismiss();
+            showSetup(null);
+        });
+        check.setOnClickListener(v -> {
+            save.run();
+            toast("Checking for updates…");
+            checkForUpdate(true);
+        });
+        lock.setOnCheckedChangeListener((b, on) -> {
+            if (on && !getSystemService(KeyguardManager.class).isDeviceSecure()) {
+                toast("Set up a screen lock (PIN, pattern or fingerprint) on your phone first.");
+                b.setChecked(false);
+                return;
+            }
+            prefs.edit().putBoolean("app_lock", on).apply();
+        });
+        dlg.setOnDismissListener(d -> save.run());
+        dlg.show();
     }
 
     // ------------------------------------------------------------------ app lock

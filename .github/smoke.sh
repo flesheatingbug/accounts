@@ -68,6 +68,10 @@ python3 -c "import re;x=open('smoke/ui2.xml',encoding='utf-8').read();print('WEB
 adb shell am start -a ie.flesheatingbug.accounts.ADD -n ie.flesheatingbug.accounts/.MainActivity >/dev/null
 sleep 3
 page "document.getElementById('txModal').classList.contains('open') ? 'ADD MODAL OPEN' : 'modal closed'"
+adb shell am start -a ie.flesheatingbug.accounts.SETTINGS -n ie.flesheatingbug.accounts/.MainActivity >/dev/null
+sleep 3
+texts 05-appsettings
+adb shell input keyevent KEYCODE_BACK
 texts 03-after
 adb shell am force-stop ie.flesheatingbug.accounts
 adb shell am start -n ie.flesheatingbug.accounts/.MainActivity

@@ -11,4 +11,15 @@
             android:targetPackage="ie.flesheatingbug.accounts"
             android:targetClass="ie.flesheatingbug.accounts.MainActivity" />
     </shortcut>
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_settings"
+        android:shortcutShortLabel="@string/shortcut_settings"
+        android:shortcutLongLabel="@string/shortcut_settings_long">
+        <intent
+            android:action="ie.flesheatingbug.accounts.SETTINGS"
+            android:targetPackage="ie.flesheatingbug.accounts"
+            android:targetClass="ie.flesheatingbug.accounts.MainActivity" />
+    </shortcut>
 </shortcuts>
