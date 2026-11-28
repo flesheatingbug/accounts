@@ -26,6 +26,11 @@ That copies your data as JSON, with instructions included. Paste it into ChatGPT
 
 The built-in chat sends a compact summary (balances, monthly and category totals, recurring bills, the last 60 days of transactions). *See exactly what gets sent* in Settings shows it.
 
+## Website
+
+The download page lives in `docs/`: `index.html`, a privacy policy, `changelog.json` and screenshots made from fictional demo data (`tools/demo_data.py`).
+To host it, paste `docs/stack.yml` into Dockhand as a stack (set `GITHUB_TOKEN` while the repo is private) and point your reverse proxy at `accounts-website:80`.
+
 ## Install with Dockhand
 
 1. In Dockhand, create a new stack from this Git repository (`https://github.com/flesheatingbug/accounts`, branch `main`).
