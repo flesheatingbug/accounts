@@ -2,7 +2,7 @@
 # Install the APK, choose phone-only mode, and report what's on screen.
 set -x
 mkdir -p smoke
-APK=$(ls android/app/build/outputs/apk/debug/*.apk | head -1)
+APK=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
 adb install -r "$APK"
 adb logcat -c
 adb shell am start -n ie.flesheatingbug.accounts/.MainActivity

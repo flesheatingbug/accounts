@@ -332,7 +332,8 @@ public class MainActivity extends Activity {
         root.removeAllViews();
         final Uri base = Uri.parse(url);
 
-        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) WebView.setWebContentsDebuggingEnabled(true);
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0 || getResources().getBoolean(R.bool.webview_debug))
+            WebView.setWebContentsDebuggingEnabled(true);
         web = new WebView(this);
         web.setBackgroundColor(BG);
         WebSettings s = web.getSettings();

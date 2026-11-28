@@ -21,7 +21,7 @@ jobs:
       - name: Build APK
         run: |
           rm -rf android/app/src/main/python/app && cp -r app android/app/src/main/python/app
-          cd android && gradle assembleDebug --no-daemon
+          cd android && gradle assembleRelease -Psmoke --no-daemon
           pip install websocket-client
       - name: Enable KVM
         run: |
