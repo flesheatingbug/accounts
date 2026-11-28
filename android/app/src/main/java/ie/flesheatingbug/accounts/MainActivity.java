@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -12,9 +13,14 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
 import android.text.InputType;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -28,6 +34,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -36,18 +43,39 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 /**
- * Thin wrapper around the self-hosted Accounts web app.
- * First launch asks for the server address; after that it opens straight into the app.
- * Cookies are kept so "Keep me signed in" (password + OTP) survives restarts.
+ * Accounts for Android.
+ * Phone-only mode: the app's own Python backend (same code as the Docker server, embedded with
+ * Chaquopy) serves the UI at https://accounts.local and stores the database on the phone.
+ * Server mode: a WebView onto the user's self-hosted Accounts server.
  */
 public class MainActivity extends Activity {
 
     private static final String PREFS = "accounts";
+    private static final String KEY_MODE = "mode";          // "local" | "server"
     private static final String KEY_URL = "server_url";
+    private static final String LOCAL_ORIGIN = "https://accounts.local";
+    private static final String LOCAL_HOST = "accounts.local";
     private static final int REQ_FILE = 42;
 
     private static final int BG = Color.parseColor("#0F1115");
@@ -57,11 +85,15 @@ public class MainActivity extends Activity {
     private static final int TEXT2 = Color.parseColor("#9AA3B2");
     private static final int ACCENT = Color.parseColor("#338CED");
 
+    private final ExecutorService pool = Executors.newCachedThreadPool();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
     private SharedPreferences prefs;
     private FrameLayout root;
     private WebView web;
     private ProgressBar progress;
     private ValueCallback<Uri[]> fileCallback;
+    private volatile PyObject backend;   // android_entry module, phone-only mode
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -71,9 +103,11 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(BG);
         setContentView(root);
 
-        String url = prefs.getString(KEY_URL, null);
-        if (url == null) showSetup(null);
-        else showWeb(url, savedInstanceState);
+        String mode = prefs.getString(KEY_MODE, null);
+        if (mode == null && prefs.getString(KEY_URL, null) != null) mode = "server"; // upgrade from 1.x
+        if ("local".equals(mode)) startLocal(savedInstanceState);
+        else if ("server".equals(mode)) showWeb(prefs.getString(KEY_URL, ""), false, savedInstanceState);
+        else showSetup(null);
     }
 
     // ------------------------------------------------------------------ setup screen
@@ -81,10 +115,12 @@ public class MainActivity extends Activity {
         destroyWeb();
         root.removeAllViews();
 
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(28), dp(28), dp(28), dp(28));
-        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(dp(24), dp(40), dp(24), dp(24));
+        scroll.addView(box);
 
         TextView logo = new TextView(this);
         logo.setText("€");
@@ -95,12 +131,35 @@ public class MainActivity extends Activity {
         logo.setBackground(rounded(ACCENT, ACCENT, 14));
         box.addView(logo, new LinearLayout.LayoutParams(dp(52), dp(52)));
 
-        TextView title = text("Connect to your server", 24, TEXT, true);
+        TextView title = text("Welcome to Accounts", 26, TEXT, true);
         title.setPadding(0, dp(22), 0, dp(6));
         box.addView(title);
-        TextView sub = text("Enter the address you use to open Accounts in a browser, e.g. https://accounts.example.com or http://192.168.1.50:5055", 14, TEXT2, false);
-        sub.setPadding(0, 0, 0, dp(20));
+        TextView sub = text("Where should your finances live?", 15, TEXT2, false);
+        sub.setPadding(0, 0, 0, dp(22));
         box.addView(sub);
+
+        // --- phone only
+        LinearLayout local = card();
+        local.addView(text("On this phone", 18, TEXT, true));
+        TextView ld = text("Everything is stored on this phone. No server or internet needed. You can import your spreadsheet or a backup from your server later.", 14, TEXT2, false);
+        ld.setPadding(0, dp(6), 0, dp(14));
+        local.addView(ld);
+        Button useLocal = button("Use on this phone", true);
+        useLocal.setOnClickListener(v -> {
+            prefs.edit().putString(KEY_MODE, "local").apply();
+            startLocal(null);
+        });
+        local.addView(useLocal, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
+        box.addView(local);
+
+        // --- server
+        LinearLayout srv = card();
+        LinearLayout.LayoutParams srvLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srvLp.topMargin = dp(16);
+        srv.addView(text("Connect to my server", 18, TEXT, true));
+        TextView sd = text("Use the Accounts server running in Docker. Enter the address you open in a browser, e.g. https://accounts.example.com or http://192.168.1.50:5055", 14, TEXT2, false);
+        sd.setPadding(0, dp(6), 0, dp(12));
+        srv.addView(sd);
 
         final EditText input = new EditText(this);
         input.setHint("https://");
@@ -111,32 +170,36 @@ public class MainActivity extends Activity {
         input.setTextColor(TEXT);
         input.setHintTextColor(TEXT2);
         input.setPadding(dp(14), dp(12), dp(14), dp(12));
-        input.setBackground(rounded(SURFACE, BORDER, 10));
-        box.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        input.setBackground(rounded(BG, BORDER, 10));
+        srv.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         final TextView err = text(error == null ? "" : error, 13, Color.parseColor("#FF7A6B"), false);
-        err.setPadding(0, dp(10), 0, dp(10));
-        box.addView(err);
+        err.setPadding(0, dp(8), 0, dp(8));
+        srv.addView(err);
 
-        Button go = button("Connect", true);
-        box.addView(go, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
-
+        Button go = button("Connect", false);
+        srv.addView(go, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
         Runnable connect = () -> {
             String u = normalise(input.getText().toString());
             if (u == null) {
                 err.setText("That doesn't look like a web address.");
                 return;
             }
-            prefs.edit().putString(KEY_URL, u).apply();
-            showWeb(u, null);
+            prefs.edit().putString(KEY_URL, u).putString(KEY_MODE, "server").apply();
+            showWeb(u, false, null);
         };
         go.setOnClickListener(v -> connect.run());
         input.setOnEditorActionListener((v, actionId, event) -> {
             connect.run();
             return true;
         });
+        box.addView(srv, srvLp);
 
-        root.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        TextView note = text("You can switch later in Settings. Move data between phone and server with Settings → Download database backup / Restore a backup.", 12, TEXT2, false);
+        note.setPadding(0, dp(18), 0, 0);
+        box.addView(note);
+
+        root.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     private static String normalise(String raw) {
@@ -149,9 +212,104 @@ public class MainActivity extends Activity {
         return u;
     }
 
-    // ------------------------------------------------------------------ web view
+    // ------------------------------------------------------------------ phone-only mode
+    private void startLocal(Bundle state) {
+        destroyWeb();
+        root.removeAllViews();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        ProgressBar spin = new ProgressBar(this);
+        spin.getIndeterminateDrawable().setTint(ACCENT);
+        box.addView(spin);
+        TextView t = text("Starting…", 14, TEXT2, false);
+        t.setPadding(0, dp(12), 0, 0);
+        box.addView(t);
+        root.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        pool.execute(() -> {
+            try {
+                if (!Python.isStarted()) Python.start(new AndroidPlatform(getApplicationContext()));
+                PyObject mod = Python.getInstance().getModule("android_entry");
+                mod.callAttr("start", getFilesDir().getAbsolutePath());
+                backend = mod;
+                ui.post(() -> showWeb(LOCAL_ORIGIN, true, state));
+            } catch (Throwable e) {
+                ui.post(() -> showFatal("Couldn't start the app's database.", String.valueOf(e)));
+            }
+        });
+    }
+
+    /** Run one request through the embedded backend; returns an android_entry.Resp. */
+    private PyObject localCall(String method, String path, String headersJson, String kind, String payload) {
+        return backend.callAttr("request", method, path, headersJson, kind, payload);
+    }
+
+    private WebResourceResponse interceptLocal(WebResourceRequest req) {
+        Uri u = req.getUrl();
+        String path = u.getEncodedPath() == null ? "/" : u.getEncodedPath();
+        if (u.getEncodedQuery() != null) path += "?" + u.getEncodedQuery();
+        if (!"GET".equalsIgnoreCase(req.getMethod())) {
+            return new WebResourceResponse("text/plain", "utf-8", 405, "Method Not Allowed", null,
+                    new ByteArrayInputStream(new byte[0]));
+        }
+        try {
+            PyObject r = localCall("GET", path, "{}", "none", "");
+            int status = r.callAttr("status").toInt();
+            String reason = r.callAttr("reason").toString();
+            Map<String, String> headers = jsonToMap(r.callAttr("headers_json").toString());
+            String mime = r.callAttr("mimetype").toString();
+            String charset = r.callAttr("charset").toString();
+            byte[] body = r.callAttr("all_bytes").toJava(byte[].class);
+            if (status >= 300 && status < 400) status = 200; // WebResourceResponse can't carry redirects
+            return new WebResourceResponse(mime, charset, status, reason.isEmpty() ? "OK" : reason, headers,
+                    new ByteArrayInputStream(body));
+        } catch (Throwable e) {
+            byte[] msg = ("Error: " + e).getBytes();
+            return new WebResourceResponse("text/plain", "utf-8", 500, "Error", null, new ByteArrayInputStream(msg));
+        }
+    }
+
+    /** window.AccountsLocal – fetch() calls from bridge.js land here. */
+    private class LocalBridge {
+        @JavascriptInterface
+        public void request(final int id, final String method, final String path, final String headersJson,
+                            final String kind, final String payload) {
+            pool.execute(() -> {
+                try {
+                    PyObject r = localCall(method, path, headersJson, kind, payload);
+                    int status = r.callAttr("status").toInt();
+                    String headers = r.callAttr("headers_json").toString();
+                    while (true) {
+                        PyObject chunk = r.callAttr("next_b64");
+                        if (chunk == null) {
+                            js(id, status, headers, null, true);
+                            break;
+                        }
+                        js(id, status, headers, chunk.toString(), false);
+                    }
+                } catch (Throwable e) {
+                    String msg = JSONObject.quote(String.valueOf(e));
+                    ui.post(() -> {
+                        if (web != null) web.evaluateJavascript("window.__alError(" + id + "," + msg + ")", null);
+                    });
+                }
+            });
+        }
+
+        private void js(int id, int status, String headers, String b64, boolean done) {
+            final String call = "window.__alChunk(" + id + "," + status + "," + JSONObject.quote(headers) + ","
+                    + (b64 == null ? "null" : "'" + b64 + "'") + "," + done + ")";
+            ui.post(() -> {
+                if (web != null) web.evaluateJavascript(call, null);
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------ web view (both modes)
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
-    private void showWeb(String url, Bundle state) {
+    private void showWeb(String url, boolean local, Bundle state) {
+        destroyWeb();
         root.removeAllViews();
         final Uri base = Uri.parse(url);
 
@@ -160,21 +318,25 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        s.setDatabaseEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setMediaPlaybackRequiresUserGesture(true);
         s.setSupportZoom(false);
-        s.setUserAgentString(s.getUserAgentString() + " AccountsApp/1.0");
+        s.setUserAgentString(s.getUserAgentString() + " AccountsApp/2.0");
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(web, false);
 
-        // lets the web app offer "Change server" in Settings
-        web.addJavascriptInterface(new Bridge(), "AccountsApp");
+        web.addJavascriptInterface(new AppBridge(local), "AccountsApp");
+        if (local) web.addJavascriptInterface(new LocalBridge(), "AccountsLocal");
 
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (local && LOCAL_HOST.equalsIgnoreCase(request.getUrl().getHost())) return interceptLocal(request);
+                return null;
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri u = request.getUrl();
@@ -185,7 +347,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) {
+                if (!local && request.isForMainFrame()) {
                     final String msg = String.valueOf(error.getDescription());
                     root.post(() -> showError(msg));
                 }
@@ -193,7 +355,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String u) {
-                progress.setVisibility(View.GONE);
+                if (progress != null) progress.setVisibility(View.GONE);
                 CookieManager.getInstance().flush();
             }
         });
@@ -201,6 +363,7 @@ public class MainActivity extends Activity {
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onProgressChanged(WebView view, int p) {
+                if (progress == null) return;
                 progress.setVisibility(p < 100 ? View.VISIBLE : View.GONE);
                 progress.setProgress(p);
             }
@@ -223,26 +386,39 @@ public class MainActivity extends Activity {
         });
 
         web.setDownloadListener((dlUrl, userAgent, contentDisposition, mimeType, length) -> {
+            String name = URLUtil.guessFileName(dlUrl, contentDisposition, mimeType);
+            if (local) {
+                Uri u = Uri.parse(dlUrl);
+                String path = u.getEncodedPath() + (u.getEncodedQuery() != null ? "?" + u.getEncodedQuery() : "");
+                pool.execute(() -> {
+                    try {
+                        PyObject r = localCall("GET", path, "{}", "none", "");
+                        byte[] body = r.callAttr("all_bytes").toJava(byte[].class);
+                        saveToDownloads(name, mimeType, body);
+                    } catch (Throwable e) {
+                        toast("Download failed: " + e.getMessage());
+                    }
+                });
+                return;
+            }
             try {
                 DownloadManager.Request r = new DownloadManager.Request(Uri.parse(dlUrl));
                 String cookies = CookieManager.getInstance().getCookie(dlUrl);
                 if (cookies != null) r.addRequestHeader("Cookie", cookies);
                 r.addRequestHeader("User-Agent", userAgent);
-                String name = URLUtil.guessFileName(dlUrl, contentDisposition, mimeType);
                 r.setTitle(name);
                 r.setMimeType(mimeType);
                 r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                 r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
                 ((DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE)).enqueue(r);
-                Toast.makeText(this, "Downloading " + name, Toast.LENGTH_SHORT).show();
+                toast("Downloading " + name);
             } catch (Exception e) {
-                Toast.makeText(this, "Download failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                toast("Download failed: " + e.getMessage());
             }
         });
 
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setMax(100);
-        progress.setIndeterminate(false);
         progress.getProgressDrawable().setTint(ACCENT);
 
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -288,14 +464,31 @@ public class MainActivity extends Activity {
         box.addView(d);
 
         Button retry = button("Try again", true);
-        retry.setOnClickListener(v -> showWeb(url, null));
+        retry.setOnClickListener(v -> showWeb(url, false, null));
         box.addView(retry, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
-        Button change = button("Change server address", false);
+        Button change = button("Change server or use phone-only", false);
         change.setOnClickListener(v -> showSetup(null));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50));
         lp.topMargin = dp(10);
         box.addView(change, lp);
 
+        root.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void showFatal(String title, String detail) {
+        destroyWeb();
+        root.removeAllViews();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        box.setPadding(dp(28), dp(28), dp(28), dp(28));
+        box.addView(text(title, 20, TEXT, true));
+        TextView d = text(detail, 12, TEXT2, false);
+        d.setPadding(0, dp(10), 0, dp(24));
+        box.addView(d);
+        Button back = button("Back", false);
+        back.setOnClickListener(v -> showSetup(null));
+        box.addView(back, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
         root.addView(box, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
@@ -306,23 +499,67 @@ public class MainActivity extends Activity {
             web.destroy();
             web = null;
         }
+        progress = null;
     }
 
-    /** Exposed to the page as window.AccountsApp */
-    private class Bridge {
+    /** window.AccountsApp – available in both modes. */
+    private class AppBridge {
+        private final boolean local;
+
+        AppBridge(boolean local) {
+            this.local = local;
+        }
+
+        @JavascriptInterface
+        public String mode() {
+            return local ? "local" : "server";
+        }
+
         @JavascriptInterface
         public void changeServer() {
-            runOnUiThread(() -> new AlertDialog.Builder(MainActivity.this)
-                    .setTitle("Change server?")
-                    .setMessage("You'll be asked for a new address.")
-                    .setPositiveButton("Change", (dlg, w) -> showSetup(null))
+            ui.post(() -> new AlertDialog.Builder(MainActivity.this)
+                    .setTitle(local ? "Leave phone-only mode?" : "Change server?")
+                    .setMessage(local
+                            ? "Your data stays saved on this phone and will be here if you switch back."
+                            : "You can connect to a different server or switch to phone-only.")
+                    .setPositiveButton("Continue", (dlg, w) -> showSetup(null))
                     .setNegativeButton("Cancel", null)
                     .show());
         }
 
         @JavascriptInterface
         public String serverUrl() {
-            return prefs.getString(KEY_URL, "");
+            return local ? LOCAL_ORIGIN : prefs.getString(KEY_URL, "");
+        }
+
+        @JavascriptInterface
+        public void saveFile(String name, String mime, String b64) {
+            pool.execute(() -> saveToDownloads(name, mime, Base64.decode(b64, Base64.DEFAULT)));
+        }
+    }
+
+    private void saveToDownloads(String name, String mime, byte[] data) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                v.put(MediaStore.Downloads.MIME_TYPE, mime == null ? "application/octet-stream" : mime);
+                Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) throw new IllegalStateException("couldn't create file");
+                try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                    out.write(data);
+                }
+                toast("Saved to Downloads: " + name);
+            } else {
+                File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                File f = new File(dir, name);
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(data);
+                }
+                toast("Saved: " + f.getAbsolutePath());
+            }
+        } catch (Exception e) {
+            toast("Couldn't save " + name + ": " + e.getMessage());
         }
     }
 
@@ -368,12 +605,40 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyWeb();
+        pool.shutdown();
         super.onDestroy();
     }
 
-    // ------------------------------------------------------------------ small UI helpers
+    // ------------------------------------------------------------------ helpers
+    private static Map<String, String> jsonToMap(String json) {
+        Map<String, String> m = new HashMap<>();
+        try {
+            JSONObject o = new JSONObject(json);
+            Iterator<String> it = o.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                if (k.equalsIgnoreCase("content-type") || k.equalsIgnoreCase("content-length")) continue;
+                m.put(k, o.getString(k));
+            }
+        } catch (Exception ignored) {
+        }
+        return m;
+    }
+
+    private void toast(String msg) {
+        ui.post(() -> Toast.makeText(this, msg, Toast.LENGTH_LONG).show());
+    }
+
     private int dp(int v) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(18), dp(18), dp(18), dp(18));
+        c.setBackground(rounded(SURFACE, BORDER, 16));
+        return c;
     }
 
     private TextView text(String s, int sp, int color, boolean bold) {

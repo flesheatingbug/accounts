@@ -83,7 +83,7 @@ window.addEventListener('hashchange', route);
 window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(() => S.redraw && S.redraw(), 150); });
 
 function banner() {
-  if (S.boot.password_set) return '';
+  if (S.boot.password_set || window.AccountsLocal) return '';
   return `<div class="banner"><span><b>No password set.</b> Anyone who can reach this page can see your finances.</span><a class="btn" href="#/settings">Secure it</a></div>`;
 }
 function emptyState() {
@@ -380,6 +380,10 @@ async function copyExport() {
 }
 async function downloadExport() {
   const { json } = await exportText();
+  if (window.AccountsApp && AccountsApp.saveFile) {
+    const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(json, null, 1))));
+    AccountsApp.saveFile(`accounts-for-ai-${today()}.json`, 'application/json', b64); return;
+  }
   const blob = new Blob([JSON.stringify(json, null, 1)], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `accounts-for-ai-${today()}.json`; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
@@ -523,14 +527,17 @@ VIEWS.settings = async function () {
     <div class="card"><div class="card-head"><h2>Import spreadsheet</h2></div>
       <p class="muted" style="margin-top:0">Upload your Accounts .xlsx. <b>This replaces all current data</b> (a backup is saved first in <code>/data/backups</code>). Yearly sheets are read and reconciled so balances match the spreadsheet.</p>
       <div class="row"><input type="file" id="xlsx" accept=".xlsx,.xlsm" class="input" style="flex:1"><button class="btn primary" onclick="doImport()">Import</button></div>
-      <div id="impResult" class="small muted" style="margin-top:10px"></div></div>
+      <div id="impResult" class="small muted" style="margin-top:10px"></div>
+      <h2 style="margin:18px 0 8px">Restore a backup</h2>
+      <p class="muted" style="margin-top:0">Upload a <code>.db</code> file from <b>Download database backup</b> – e.g. to move data between your server and the phone app. Replaces all data here; your password, 2FA and AI settings on this device are kept.</p>
+      <div class="row"><input type="file" id="dbfile" accept=".db,.sqlite,application/octet-stream,application/x-sqlite3" class="input" style="flex:1"><button class="btn" onclick="doRestore()">Restore</button></div></div>
 
     <div class="card"><div class="card-head"><h2>Data & appearance</h2></div>
       <div class="grid">
         <div class="row"><a class="btn" href="/api/export.csv">Export CSV</a><a class="btn" href="/api/backup">Download database backup</a></div>
         <div class="row"><span>Theme</span><div class="seg"><button class="${theme === 'dark' ? 'on' : ''}" onclick="setTheme('dark')">Dark</button><button class="${theme === 'light' ? 'on' : ''}" onclick="setTheme('light')">Light</button></div></div>
         ${sec.password_set && sec.access !== 'lan' ? '<div><button class="btn" onclick="logout()">Sign out</button></div>' : ''}
-        ${window.AccountsApp ? '<div><button class="btn" onclick="AccountsApp.changeServer()">Change server address (app)</button></div>' : ''}
+        ${window.AccountsApp ? `<div><button class="btn" onclick="AccountsApp.changeServer()">${AccountsApp.mode && AccountsApp.mode() === 'local' ? 'Phone-only mode · switch to server' : 'Change server / use phone-only'}</button></div>` : ''}
       </div></div>
   </div>`;
 };
@@ -582,6 +589,13 @@ async function aiPull() {
   aiOut(last + (last.startsWith('success') ? '\nReady – try it on the Ask AI page.' : ''));
 }
 function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch (e) { } VIEWS.settings(); }
+async function doRestore() {
+  const f = $('#dbfile').files[0]; if (!f) return toast('Choose a backup file first', 1);
+  if (!confirm('Replace all data here with this backup?')) return;
+  const fd = new FormData(); fd.append('file', f);
+  try { const r = await api('/api/restore', { method: 'POST', body: fd }); await loadBoot(); toast(`Restored ${r.transactions.toLocaleString()} transactions`); }
+  catch (e) { toast(e.message, 1); }
+}
 async function doImport() {
   const f = $('#xlsx').files[0]; if (!f) return toast('Choose a file first', 1);
   if (!confirm('Replace all current data with this spreadsheet?')) return;

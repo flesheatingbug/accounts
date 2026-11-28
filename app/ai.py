@@ -41,13 +41,25 @@ def save_config(data):
 
 
 # ------------------------------------------------------------------ HTTP helpers
+def _ssl_context():
+    try:  # Android (and some slim images) have no system CA bundle Python can find
+        import certifi
+        import ssl
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+_SSL = _ssl_context()
+
+
 def _request(url, payload=None, key=None, timeout=600):
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     body = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=body, headers=headers, method="POST" if body else "GET")
-    return urllib.request.urlopen(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout, context=_SSL if url.startswith("https") else None)
 
 
 def _error_text(e):

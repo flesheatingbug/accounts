@@ -227,7 +227,8 @@ label.field .input { color: var(--text-primary); font-weight: 400; font-size: 14
   .g-3, .g-2 { grid-template-columns: 1fr; }
   .span-2 { grid-column: auto; }
   .stat .value { font-size: 21px; }
-  .hero .value { font-size: 28px; }
+  .hero .value { font-size: 24px; }
+  .stat .value { word-break: break-word; }
   .hide-sm { display: none; }
   .cbar { grid-template-columns: 1fr auto; }
   .cbar .track { grid-column: 1 / -1; grid-row: 2; }

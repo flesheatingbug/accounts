@@ -872,6 +872,44 @@ def _backup_file(tag):
     return path
 
 
+# settings that belong to this installation, not to the data - kept when restoring a backup
+LOCAL_SETTING_PREFIXES = ("password_hash", "pw_ver", "totp_", "lan_", "ai_")
+
+
+@app.post("/api/restore")
+@require_auth
+def restore_db():
+    f = request.files.get("file")
+    if not f:
+        abort(400, "Choose a .db backup file")
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+        f.save(tmp.name)
+        path = tmp.name
+    try:
+        src = sqlite3.connect(path)
+        try:
+            tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        except sqlite3.DatabaseError:
+            abort(400, "That isn't an Accounts database backup")
+        if not {"accounts", "transactions", "entries", "categories"} <= tables:
+            abort(400, "That isn't an Accounts database backup")
+        c = con()
+        keep = [tuple(r) for r in c.execute("SELECT key, value FROM settings")
+                if r[0].startswith(LOCAL_SETTING_PREFIXES)]
+        _backup_file("pre-restore")
+        src.backup(c)
+        src.close()
+        c.execute("DELETE FROM settings WHERE " + " OR ".join("key LIKE ?" for _ in LOCAL_SETTING_PREFIXES),
+                  [p + "%" for p in LOCAL_SETTING_PREFIXES])
+        c.executemany("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", keep)
+        c.commit()
+        db.init(c)
+        n = c.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+    finally:
+        os.unlink(path)
+    return jsonify(ok=True, transactions=n)
+
+
 @app.get("/api/export.csv")
 @require_auth
 def export_csv():

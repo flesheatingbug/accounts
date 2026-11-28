@@ -8,6 +8,8 @@ Runs as a single Docker container with a SQLite database — no cloud, no extern
 - **Monthly** – spending vs last month and same month last year, spending-through-the-month vs your usual pace, category bars with averages and optional budgets, biggest expenses
 - **Analysis** – yearly profit/loss and savings rate, category breakdown with change vs last year, category × month heatmap, top payees, weekday spending, year-over-year
 - **Recurring** – bills marked Weekly / Monthly / Quarterly / Annual, monthly and yearly cost, next due date, and ones that look finished
+- **Accounts & types** – add your own account types (Credit card, Pension…) and mark which count as money owed, so net worth is right
+- **Ask AI** – copy your data for ChatGPT/Claude/Gemini, or chat with a local/API model in the app
 - **Security** – optional password, optional authenticator-app 2FA (TOTP), and optional “skip sign-in on my home network”
 - Light & dark themes, works on phones
 
@@ -93,16 +95,18 @@ DATA_DIR=./data flask --app app.main run --debug --port 5055
 
 ## Android app
 
-`android/` is a small native wrapper around the web app.
+`android/` builds a full Android app with two modes, chosen on first launch:
 
-- On first launch it asks for your server address (e.g. `https://accounts.example.com`, or `http://192.168.1.50:5055` at home).
-- Your sign-in is kept, so with "Keep me signed in" you enter your password and OTP once every 30 days.
-- File import, CSV export and database backups work. Downloads go to the phone's Downloads folder.
-- Links to other sites open in your normal browser. To switch servers, use **Settings → Change server address (app)** or the button on the "can't reach server" screen.
+- **On this phone:** works with no server or internet. The app embeds the same Python backend as the Docker image (using [Chaquopy](https://chaquo.com/chaquopy/)), and the database lives on the phone. Import your spreadsheet or restore a backup from Settings.
+- **Connect to my server:** opens your self-hosted server (e.g. `https://accounts.example.com` or `http://192.168.1.50:5055`). Sign-in is remembered, so with "Keep me signed in" you enter password + OTP once a month.
 
-**Account types:** Accounts page → *Account types*. Add your own (Credit card, Pension, Revolut Vault…), rename them, or tick **Money owed** so their balances are subtracted to give net worth.
+Both modes have the same screens. Imports, CSV/backup downloads (saved to Downloads) and links to other sites (opened in your browser) all work.
+Switch modes from **Settings** in the app.
 
-**Getting the APK:** GitHub builds it automatically whenever `android/` changes (Actions → *Android app* → latest run → *accounts-android* artifact).
+**Moving data between phone and server:** in one, use **Settings → Download database backup**. In the other, use **Settings → Restore a backup**.
+Each device keeps its own password, 2FA and AI settings.
+
+**Getting the APK:** GitHub builds it automatically whenever `android/` or `app/` changes (Actions → *Android app* → latest run → *accounts-android* artifact).
 Download the zip on your PC, unzip it, copy the `.apk` to your phone and open it (allow "install unknown apps" for your file manager).
 Or open the `android/` folder in Android Studio and press Run.
 
