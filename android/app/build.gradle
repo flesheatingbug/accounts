@@ -63,3 +63,6 @@ tasks.register('syncPythonApp', Sync) {
     into "${projectDir}/src/main/python/app"
 }
 tasks.named('preBuild') { dependsOn 'syncPythonApp' }
+tasks.matching { it.name.startsWith('merge') && it.name.endsWith('PythonSources') }.configureEach {
+    dependsOn 'syncPythonApp'
+}
