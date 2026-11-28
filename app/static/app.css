@@ -227,9 +227,11 @@ label.field .input { color: var(--text-primary); font-weight: 400; font-size: 14
   main { padding: 18px 14px 96px; }
   .g-3, .g-2 { grid-template-columns: 1fr; }
   .span-2 { grid-column: auto; }
-  .stat .value { font-size: 21px; }
-  .hero .value { font-size: 24px; }
-  .stat .value { word-break: break-word; }
+  .stat .value { font-size: clamp(17px, 5.6vw, 22px); }
+  .hero .value { font-size: clamp(24px, 8vw, 30px); }
+  .g-4 > .hero { grid-column: 1 / -1; }
+  .g-4 > .hero ~ :last-child:nth-child(4) { grid-column: 1 / -1; }
+  .card { padding: 15px; }
   .hide-sm { display: none; }
   .cbar { grid-template-columns: 1fr auto; }
   .cbar .track { grid-column: 1 / -1; grid-row: 2; }
@@ -242,3 +244,16 @@ label.field .input { color: var(--text-primary); font-weight: 400; font-size: 14
     background: var(--accent); color: #fff; border: 0; box-shadow: var(--shadow); z-index: 41; font-size: 28px; }
   .table td, .table th { padding: 8px 6px; }
 }
+
+/* tappable list rows (accounts, categories, More menu) */
+.list-row { display: flex; align-items: center; gap: 12px; padding: 11px 4px; border-bottom: 1px solid var(--border); cursor: pointer; border-radius: 8px; }
+.list-row:hover { background: var(--surface-2); }
+.list-row:last-child { border-bottom: 0; }
+.list-row .desc { flex: 1; }
+.list-row > svg { width: 20px; height: 20px; color: var(--text-secondary); flex: none; }
+.chev { color: var(--text-muted); font-size: 20px; line-height: 1; }
+.seg { flex-wrap: wrap; max-width: 100%; }
+.seg button { white-space: normal; }
+label.field, .grid > * { min-width: 0; }
+button.chip { white-space: normal; text-align: left; }
+details summary { list-style-position: inside; }

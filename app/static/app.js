@@ -60,6 +60,7 @@ const I = {
   recurring: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5"/></svg>',
   accounts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20M6 15h4"/></svg>',
   ask: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>',
+  more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
   settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
 };
 const NAV = [['overview', 'Overview'], ['transactions', 'Transactions'], ['monthly', 'Monthly'], ['analysis', 'Analysis'],
@@ -67,8 +68,16 @@ const NAV = [['overview', 'Overview'], ['transactions', 'Transactions'], ['month
 function renderNav(active) {
   const html = NAV.map(([k, n]) => `<a href="#/${k}" class="${k === active ? 'active' : ''}">${I[k]}<span>${n}</span></a>`).join('');
   $('#nav').innerHTML = html;
-  $('#mnav').innerHTML = NAV.filter(([k]) => !['recurring', 'accounts'].includes(k)).map(([k, n]) =>
-    `<a href="#/${k}" class="${k === active ? 'active' : ''}">${I[k]}<span>${n}</span></a>`).join('');
+  $('#mnav').innerHTML = NAV.filter(([k]) => ['overview', 'transactions', 'monthly', 'analysis'].includes(k)).map(([k, n]) =>
+    `<a href="#/${k}" class="${k === active ? 'active' : ''}">${I[k]}<span>${n}</span></a>`).join('') +
+    `<a href="#" class="${['recurring', 'ask', 'accounts', 'settings'].includes(active) ? 'active' : ''}" onclick="event.preventDefault();openMore()">${I.more}<span>More</span></a>`;
+}
+
+function openMore() {
+  const items = [['accounts', 'Accounts & categories', 'Add banks, cards, categories and budgets'], ['recurring', 'Recurring', 'Bills, subscriptions and what’s due next'],
+    ['ask', 'Ask AI', 'Get ChatGPT or Claude to analyse your spending'], ['settings', 'Settings', 'Security, reminders, import, backups, updates']];
+  formModal('More', items.map(([k, n, d]) => `<a class="list-row" href="#/${k}" onclick="closeForm()" style="color:inherit">${I[k]}
+    <div class="desc" style="min-width:0">${n}<span class="d2">${d}</span></div><span class="chev">›</span></a>`).join(''), '<button class="btn" onclick="closeForm()">Close</button>');
 }
 
 /* ---------------------------------------------------------------- router */
@@ -420,31 +429,30 @@ VIEWS.accounts = async function () {
   await loadBoot();
   const b = S.boot;
   S.redraw = null;
+  const active = b.accounts.filter(a => !a.archived), closed = b.accounts.filter(a => a.archived);
+  const cats = b.categories.filter(c => c.kind !== 'system');
+  const acctRow = a => `<div class="list-row" onclick="editAccount(${a.id})">
+      <div class="desc" style="min-width:0">${esc(a.name)}<span class="d2">${esc(a.type)}${a.manual_value != null ? ' · value set manually' : ''}</span></div>
+      <div class="amount ${isDebt(a.type) ? 'down' : ''}">${fm(isDebt(a.type) ? -Math.abs(a.balance) : a.balance)}</div><span class="chev">›</span></div>`;
   $('#view').innerHTML = `${banner()}
-  <div class="page-head"><div><h1>Accounts & categories</h1><div class="sub">Total ${fm(b.totals.assets)}${b.totals.liabilities ? ` · owed ${fm(b.totals.liabilities)}` : ''}</div></div>
-    <button class="btn primary" onclick="newAccount()">+ New account</button></div>
-  <div class="card"><div class="scroll"><table class="table"><thead><tr><th>Account</th><th>Type</th><th class="r">From transactions</th><th class="r">Value override</th><th class="r">Balance</th><th></th></tr></thead><tbody>
-    ${b.accounts.map(a => `<tr data-id="${a.id}" style="${a.archived ? 'opacity:.55' : ''}">
-      <td><input class="input" value="${esc(a.name)}" data-k="name" style="width:100%;min-width:140px"></td>
-      <td><select class="input" data-k="type">${b.account_types.map(t => `<option ${t.name.toLowerCase() === a.type.toLowerCase() ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></td>
-      <td class="amount muted">${fm(a.computed)}</td>
-      <td class="r"><input class="input amount" style="width:120px" data-k="manual_value" placeholder="—" value="${a.manual_value ?? ''}" title="Set for stocks, crypto or loans whose value isn't the sum of transactions"></td>
-      <td class="amount"><b>${fm(a.balance)}</b></td>
-      <td class="r" style="white-space:nowrap"><button class="btn small" onclick="saveAccount(${a.id})">Save</button>
-        <button class="btn ghost small" onclick="archiveAccount(${a.id}, ${a.archived ? 0 : 1})">${a.archived ? 'Restore' : 'Archive'}</button></td></tr>`).join('')}
-  </tbody></table></div><p class="muted small">“Value override” replaces the computed balance – use it for stock/crypto market value or what's still owed on a loan or card (a type marked “Money owed”).</p></div>
+  <div class="page-head"><div><h1>Accounts & categories</h1><div class="sub">Total ${fm(b.totals.assets)}${b.totals.liabilities ? ` · owed ${fm(b.totals.liabilities)} · net worth ${fm(b.totals.net_worth)}` : ''}</div></div></div>
+  <div class="grid g-2">
+    <div class="card"><div class="card-head"><h2>Accounts</h2><button class="btn small primary" onclick="editAccount()">+ Add account</button></div>
+      ${active.map(acctRow).join('') || '<div class="muted">No accounts yet.</div>'}
+      ${closed.length ? `<details style="margin-top:12px"><summary class="small muted" style="cursor:pointer">${closed.length} closed account${closed.length === 1 ? '' : 's'}</summary>${closed.map(acctRow).join('')}</details>` : ''}
+    </div>
+    <div class="card"><div class="card-head"><h2>Categories</h2><button class="btn small primary" onclick="editCategory()">+ Add category</button></div>
+      ${cats.map(c => `<div class="list-row" onclick="editCategory(${c.id})">
+        <div class="desc" style="min-width:0"><span class="chip"><i style="background:${catColor(c.name)}"></i>${esc(c.name)}</span>
+          <span class="d2">${c.kind === 'transfer' ? 'Transfer · ' : ''}${c.n} transaction${c.n === 1 ? '' : 's'}${c.last_used ? ' · last ' + c.last_used.slice(0, 4) : ''}</span></div>
+        <div class="small muted">${c.budget ? fm0(c.budget) + '/mo budget' : ''}</div><span class="chev">›</span></div>`).join('')}
+    </div>
+  </div>
   <div class="card mt"><div class="card-head"><h2>Account types</h2><span class="hint">Types marked “Money owed” are subtracted to give your net worth</span></div>
     <div class="grid" id="typeRows">${b.account_types.map((t, i) => typeRow(t, i)).join('')}</div>
-    <div class="row mt"><button class="btn" onclick="addTypeRow()">+ Add type</button><button class="btn primary" onclick="saveTypes()">Save types</button></div></div>
-  <div class="card mt"><div class="card-head"><h2>Categories</h2><span class="hint">Rename to an existing name to merge. “Transfer” categories (like Visa top-ups) are left out of income/spending.</span></div>
-    <div class="scroll"><table class="table"><thead><tr><th>Name</th><th>Kind</th><th class="r">Monthly budget</th><th class="r">Used</th><th></th></tr></thead><tbody>
-    ${b.categories.filter(c => c.kind !== 'system').map(c => `<tr data-cid="${c.id}"><td><input class="input" value="${esc(c.name)}" data-k="name" style="width:100%;min-width:140px"></td>
-      <td><select class="input" data-k="kind"><option value="normal" ${c.kind === 'normal' ? 'selected' : ''}>Income / spending</option><option value="transfer" ${c.kind === 'transfer' ? 'selected' : ''}>Transfer</option></select></td>
-      <td class="r"><input class="input amount" style="width:110px" data-k="budget" placeholder="—" value="${c.budget ?? ''}"></td>
-      <td class="r muted">${c.n}× ${c.last_used ? '· ' + c.last_used.slice(0, 4) : ''}</td>
-      <td class="r" style="white-space:nowrap"><button class="btn small" onclick="saveCategory(${c.id})">Save</button><button class="btn ghost small danger" onclick="deleteCategory(${c.id})">Delete</button></td></tr>`).join('')}
-    </tbody></table></div></div>`;
+    <div class="row mt"><button class="btn" onclick="addTypeRow()">+ Add type</button><button class="btn primary" onclick="saveTypes()">Save types</button></div></div>`;
 };
+
 function typeRow(t, i) {
   return `<div class="row" data-type-row data-orig="${esc(t.name)}"><input class="input" data-f="name" value="${esc(t.name)}" placeholder="e.g. Credit card" style="flex:1;max-width:260px">
     <label class="check small"><input type="checkbox" data-f="debt" ${t.debt ? 'checked' : ''}> Money owed</label>
@@ -459,16 +467,70 @@ async function saveTypes() {
     .map(r => ({ from: r.dataset.orig, to: r.querySelector('[data-f=name]').value.trim() }));
   try { await api('/api/account-types', { method: 'PUT', json: { types, renames } }); toast('Types saved'); VIEWS.accounts(); } catch (e) { toast(e.message, 1); }
 }
-function rowVals(tr) { const o = {}; tr.querySelectorAll('[data-k]').forEach(i => o[i.dataset.k] = i.value); return o; }
-async function saveAccount(id) { try { await api('/api/accounts/' + id, { method: 'PUT', json: rowVals($(`tr[data-id="${id}"]`)) }); toast('Account saved'); VIEWS.accounts(); } catch (e) { toast(e.message, 1); } }
-async function archiveAccount(id, v) { await api('/api/accounts/' + id, { method: 'PUT', json: { archived: v } }); VIEWS.accounts(); }
-async function newAccount() {
-  const name = prompt('Account name'); if (!name) return;
-  const ob = prompt('Current balance (optional)', '0');
-  try { await api('/api/accounts', { method: 'POST', json: { name, opening_balance: ob } }); toast('Account added'); VIEWS.accounts(); } catch (e) { toast(e.message, 1); }
+
+/* small form dialog used for accounts and categories (no prompt(): it doesn't work everywhere in the app) */
+function formModal(title, fieldsHtml, buttons) {
+  let ov = $('#formModal');
+  if (!ov) {
+    document.body.insertAdjacentHTML('beforeend', '<div class="overlay" id="formModal"><div class="modal" role="dialog" aria-modal="true"><div class="mh"><h2></h2><button class="btn ghost icon" onclick="closeForm()" aria-label="Close">✕</button></div><div class="mb"></div><div class="mf"></div></div></div>');
+    ov = $('#formModal');
+    ov.addEventListener('click', e => { if (e.target === ov) closeForm(); });
+  }
+  ov.querySelector('h2').textContent = title;
+  ov.querySelector('.mb').innerHTML = fieldsHtml;
+  ov.querySelector('.mf').innerHTML = buttons;
+  ov.classList.add('open');
+  setTimeout(() => { const f = ov.querySelector('.mb input'); if (f) f.focus(); }, 50);
 }
-async function saveCategory(id) { try { const r = await api('/api/categories/' + id, { method: 'PUT', json: rowVals($(`tr[data-cid="${id}"]`)) }); toast(r.merged_into ? 'Merged' : 'Category saved'); VIEWS.accounts(); } catch (e) { toast(e.message, 1); } }
-async function deleteCategory(id) { if (!confirm('Delete this category? Its transactions move to Uncategorised.')) return; await api('/api/categories/' + id, { method: 'DELETE' }); VIEWS.accounts(); }
+function closeForm() { const ov = $('#formModal'); if (ov) ov.classList.remove('open'); }
+
+function editAccount(id) {
+  const a = id ? S.boot.accounts.find(x => x.id === id) : { name: '', type: 'Bank', manual_value: null, archived: 0, n: 0, computed: 0 };
+  formModal(id ? 'Edit account' : 'New account', `
+    <label class="field">Name<input class="input" id="faName" value="${esc(a.name)}" placeholder="e.g. AIB current, Revolut, Credit card"></label>
+    <label class="field">Type<select class="input" id="faType">${S.boot.account_types.map(t => `<option ${t.name.toLowerCase() === a.type.toLowerCase() ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select></label>
+    ${id ? '' : `<label class="field">Current balance (or amount owed)<input class="input amount" id="faOpen" inputmode="decimal" placeholder="0.00"></label>`}
+    <label class="field">Value override <span class="small muted">– optional, for stocks/crypto value or a loan balance; replaces the balance from transactions</span><input class="input amount" id="faValue" inputmode="decimal" value="${a.manual_value ?? ''}" placeholder="leave empty to use transactions"></label>
+    ${id ? `<div class="small muted">From transactions: <b>${fm(a.computed)}</b> · ${a.n} entries</div>` : ''}`,
+    `${id ? `<button class="btn ghost" style="margin-right:auto" onclick="saveAccount(${id}, {archived: ${a.archived ? 0 : 1}})">${a.archived ? 'Reopen' : 'Close account'}</button>` : ''}
+     ${id && !a.n ? `<button class="btn danger" onclick="deleteAccount(${id})">Delete</button>` : ''}
+     <button class="btn" onclick="closeForm()">Cancel</button><button class="btn primary" onclick="saveAccount(${id || 0})">Save</button>`);
+}
+async function saveAccount(id, extra) {
+  const body = extra || { name: val('faName').trim(), type: val('faType'), manual_value: val('faValue').replace(',', '.') };
+  if (!extra && !body.name) return toast('Give the account a name', 1);
+  try {
+    if (id) await api('/api/accounts/' + id, { method: 'PUT', json: body });
+    else await api('/api/accounts', { method: 'POST', json: { ...body, opening_balance: val('faOpen').replace(',', '.') } });
+    closeForm(); toast(id ? 'Account saved' : 'Account added'); VIEWS.accounts();
+  } catch (e) { toast(e.message, 1); }
+}
+async function deleteAccount(id) {
+  if (!confirm('Delete this account?')) return;
+  try { await api('/api/accounts/' + id, { method: 'DELETE' }); closeForm(); toast('Account deleted'); VIEWS.accounts(); } catch (e) { toast(e.message, 1); }
+}
+function editCategory(id) {
+  const c = id ? S.boot.categories.find(x => x.id === id) : { name: '', kind: 'normal', budget: null, n: 0 };
+  formModal(id ? 'Edit category' : 'New category', `
+    <label class="field">Name ${id ? '<span class="small muted">– rename to an existing category to merge them</span>' : ''}<input class="input" id="fcName" value="${esc(c.name)}" placeholder="e.g. Groceries"></label>
+    <label class="field">Counts as<select class="input" id="fcKind"><option value="normal" ${c.kind === 'normal' ? 'selected' : ''}>Income / spending</option><option value="transfer" ${c.kind === 'transfer' ? 'selected' : ''}>Transfer between my accounts (not counted)</option></select></label>
+    <label class="field">Monthly budget <span class="small muted">– optional, used for warnings and the Monthly page</span><input class="input amount" id="fcBudget" inputmode="decimal" value="${c.budget ?? ''}" placeholder="none"></label>`,
+    `${id ? `<button class="btn danger" style="margin-right:auto" onclick="deleteCategory(${id})">Delete</button>` : ''}
+     <button class="btn" onclick="closeForm()">Cancel</button><button class="btn primary" onclick="saveCategory(${id || 0})">Save</button>`);
+}
+async function saveCategory(id) {
+  const body = { name: val('fcName').trim(), kind: val('fcKind'), budget: val('fcBudget').replace(',', '.') };
+  if (!body.name) return toast('Give the category a name', 1);
+  try {
+    if (id) { const r = await api('/api/categories/' + id, { method: 'PUT', json: body }); toast(r.merged_into ? 'Merged' : 'Category saved'); }
+    else { const r = await api('/api/categories', { method: 'POST', json: body }); await api('/api/categories/' + r.id, { method: 'PUT', json: body }); toast('Category added'); }
+    closeForm(); VIEWS.accounts();
+  } catch (e) { toast(e.message, 1); }
+}
+async function deleteCategory(id) {
+  if (!confirm('Delete this category? Its transactions move to Uncategorised.')) return;
+  try { await api('/api/categories/' + id, { method: 'DELETE' }); closeForm(); VIEWS.accounts(); } catch (e) { toast(e.message, 1); }
+}
 
 /* ---------------------------------------------------------------- settings */
 VIEWS.settings = async function () {

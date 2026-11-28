@@ -370,6 +370,9 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setSupportZoom(false);
+        s.setBuiltInZoomControls(false);
+        s.setUseWideViewPort(true);        // honour <meta viewport width=device-width>
+        s.setLoadWithOverviewMode(false);  // never zoom out to fit an over-wide page
         s.setUserAgentString(s.getUserAgentString() + " AccountsApp/2.0");
 
         CookieManager cm = CookieManager.getInstance();
