@@ -30,7 +30,7 @@ import json, sys, urllib.request, websocket
 tabs = json.load(urllib.request.urlopen('http://127.0.0.1:9222/json'))
 page = next((t for t in tabs if t.get('type') == 'page'), None)
 if not page: print('NO PAGE', tabs); sys.exit()
-ws = websocket.create_connection(page['webSocketDebuggerUrl'], timeout=60)
+ws = websocket.create_connection(page['webSocketDebuggerUrl'], timeout=60, suppress_origin=True)
 ws.send(json.dumps({'id': 1, 'method': 'Runtime.evaluate', 'params': {'expression': sys.argv[1], 'awaitPromise': True, 'returnByValue': True}}))
 while True:
     r = json.loads(ws.recv())
@@ -59,8 +59,10 @@ texts 03-after
 adb shell am force-stop ie.flesheatingbug.accounts
 adb shell am start -n ie.flesheatingbug.accounts/.MainActivity
 sleep 20
+adb shell dumpsys activity activities | grep -iE "ResumedActivity|topResumed" | head -3
 texts 04-relaunch
 page "document.body.innerText.slice(0, 600)"
-adb logcat -d | grep -iE "python|chromium|AndroidRuntime|AccountsApp|FATAL" | tail -150 > smoke/logcat.txt
+PID=$(adb shell pidof ie.flesheatingbug.accounts | tr -d '\r')
+adb logcat -d | grep -E " E |FATAL|AccountsApp|python.std|chromium.*CONSOLE" | grep -vE "ResourceWarning|tracemalloc" | tail -120 > smoke/logcat.txt
 echo "----- LOGCAT (filtered) -----"; tail -80 smoke/logcat.txt
 exit 0
