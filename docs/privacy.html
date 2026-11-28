@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Accounts privacy policy</title><link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>body{font:16px/1.6 system-ui,sans-serif;max-width:720px;margin:48px auto;padding:0 20px;color:#1b1f2a}a{color:#2b5fd9}code{background:#eef1f7;padding:1px 5px;border-radius:4px}</style></head>
+<body>
+<h1>Accounts privacy policy</h1>
+<p><a href="index.html">&larr; Accounts</a></p>
+<h2>What Accounts is</h2>
+<p>Accounts is a personal-finance tracker that runs on your own devices: the Android app, and optionally a server you run yourself. The developer does not operate any server that receives your data, and the app contains no analytics, advertising or tracking.</p>
+<h2>Where your data is stored</h2>
+<ul>
+<li><b>Phone-only mode:</b> your accounts, transactions and settings are stored in the app's private storage on your phone. Backups you create are saved where you choose.</li>
+<li><b>Server mode:</b> your data is stored in the SQLite database on the server you run. The app shows the pages your server sends and keeps your sign-in on the phone.</li>
+</ul>
+<h2>What is sent elsewhere, and only when you ask</h2>
+<ul>
+<li><b>Ask AI:</b> <i>Copy for AI</i> only copies text to your clipboard; nothing is sent until you paste it into a chatbot yourself. The optional built-in chat sends a summary of your finances to the AI service <i>you</i> configure (for example a local Ollama server, or an OpenAI-compatible API with your own key). You can see exactly what is sent in Settings.</li>
+<li><b>Update checks:</b> the Android app asks GitHub for the latest release of Accounts. If you add a GitHub token, it is stored only on your phone and sent only to GitHub.</li>
+<li><b>ntfy reminders:</b> if you set an ntfy topic on your server, reminder titles and amounts are sent to that ntfy server.</li>
+</ul>
+<h2>Permissions on Android</h2>
+<p>Internet (server mode, updates, AI), notifications (reminders), install packages (to install updates you approve), biometrics (optional app lock) and boot completed (to keep reminders scheduled).</p>
+<h2>Changes and contact</h2>
+<p>If this policy changes, the new version will be published on this page. Questions can be raised on <a href="https://github.com/flesheatingbug/accounts/issues">GitHub</a>.</p>
+</body></html>

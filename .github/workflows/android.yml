@@ -51,6 +51,7 @@ jobs:
           TAG: ${{ inputs.release != '' && inputs.release || github.ref_name }}
         run: |
           cp android/app/build/outputs/apk/release/*.apk "accounts-${TAG}.apk"
+          cp "accounts-${TAG}.apk" accounts.apk
           cat > notes.md <<'NOTES'
           ## Accounts for Android
 
@@ -67,4 +68,4 @@ jobs:
           NOTES
           sed -i 's/^          //' notes.md
           sed -i "s/BUILDNUM/${GITHUB_RUN_NUMBER}/" notes.md
-          gh release create "$TAG" "accounts-${TAG}.apk" --title "Accounts ${TAG}" --notes-file notes.md --target "$GITHUB_SHA"
+          gh release create "$TAG" "accounts-${TAG}.apk" accounts.apk --title "Accounts ${TAG}" --notes-file notes.md --target "$GITHUB_SHA"

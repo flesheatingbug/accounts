@@ -1,0 +1,18 @@
+# The Accounts website (download page). Paste into Dockhand as a new stack and point your
+# reverse proxy at it (e.g. accounts.flesheatingbug.ovh -> http://accounts-website:80 on "myown").
+# While the repo is private, set GITHUB_TOKEN in the stack's environment, as for the app stack.
+services:
+  accounts-website:
+    build:
+      context: https://${GITHUB_TOKEN}@github.com/flesheatingbug/accounts.git#main:docs
+    image: accounts-website:latest
+    container_name: accounts-website
+    restart: unless-stopped
+    ports:
+      - "5058:80"
+    networks:
+      - myown
+
+networks:
+  myown:
+    external: true

@@ -270,3 +270,6 @@ details summary { list-style-position: inside; }
 .suggest::-webkit-scrollbar { display: none; }
 .suggest .chip { flex: none; cursor: pointer; padding: 5px 11px; font-size: 13px; color: var(--text-primary); white-space: nowrap; max-width: none; }
 .suggest .chip:hover { border-color: var(--accent); }
+
+.tag { white-space: nowrap; }
+.acct .n span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

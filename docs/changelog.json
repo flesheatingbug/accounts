@@ -1,0 +1,24 @@
+[
+  {"version": "2.3", "date": "2026-11-28", "items": [
+    "Suggestions are a row of tappable chips instead of a full-screen list; picking a payee you've used before fills in its usual category",
+    "App settings (updates, app lock, server) available from the app icon, whatever version your server runs",
+    "The app tells you when your server needs rebuilding",
+    "Pages fit every phone screen, even with large system fonts"
+  ]},
+  {"version": "2.2", "date": "2026-11-28", "items": [
+    "Add and edit accounts, categories and budgets from the phone",
+    "New More menu on phones: Accounts, Recurring, Ask AI, Settings"
+  ]},
+  {"version": "2.1", "date": "2026-11-28", "items": [
+    "Coming up: bills and income due in the next two weeks",
+    "Reminders before bills are due, budget warnings and a monthly summary, as phone notifications or ntfy pushes",
+    "In-app updates, fingerprint app lock and an Add transaction shortcut"
+  ]},
+  {"version": "2.0", "date": "2026-11-28", "items": [
+    "Full Android app: use it on your phone only, or connect to your server",
+    "Move data between phone and server with backup and restore"
+  ]},
+  {"version": "1.0", "date": "2026-11-25", "items": [
+    "First release: overview, monthly view, analysis, recurring bills, spreadsheet import, password and two-factor sign-in, Ask AI"
+  ]}
+]
