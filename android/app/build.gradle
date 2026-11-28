@@ -15,6 +15,9 @@ android {
         versionCode((System.getenv('BUILD_NUMBER') ?: '2') as int)
         versionName(System.getenv('VERSION_NAME') ?: '2.1-dev')
         // -Psmoke (CI emulator test only) lets the test read page text through WebView DevTools
+        // version of the bundled backend (../../app/version.py), used to spot an out-of-date server
+        def backendVersion = (file("${rootDir}/../app/version.py").text =~ /VERSION = "([^"]+)"/)[0][1]
+        resValue 'string', 'backend_version', backendVersion
         resValue 'bool', 'webview_debug', project.hasProperty('smoke') ? 'true' : 'false'
         ndk {
             // Python 3.12 is 64-bit only. x86_64 is for emulators.

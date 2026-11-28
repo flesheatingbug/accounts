@@ -18,6 +18,7 @@ from flask import (Flask, Response, abort, jsonify, redirect, request, send_file
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from . import ai, db, importer, totp
+from .version import VERSION
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 DEFAULT_LAN = "192.168.0.0/16, 10.0.0.0/8, 127.0.0.1/32"
@@ -379,13 +380,20 @@ def bootstrap():
         SELECT c.*, COUNT(t.id) AS n, MAX(t.date) AS last_used FROM categories c
         LEFT JOIN transactions t ON t.category_id=c.id GROUP BY c.id ORDER BY c.name COLLATE NOCASE""")]
     years = [r[0] for r in con().execute("SELECT DISTINCT substr(date,1,4) FROM transactions ORDER BY 1 DESC")]
-    descs = [r[0] for r in con().execute("""SELECT description FROM transactions WHERE description != ''
-        GROUP BY description COLLATE NOCASE ORDER BY MAX(date) DESC LIMIT 400""")]
+    descs, desc_cats = [], {}
+    for r in con().execute("""SELECT t.description, c.name AS category FROM transactions t
+            LEFT JOIN categories c ON c.id = t.category_id
+            WHERE t.description != '' AND COALESCE(c.kind,'normal') != 'system' ORDER BY t.date DESC, t.id DESC LIMIT 5000"""):
+        key = r["description"].strip().lower()
+        if key not in desc_cats:
+            desc_cats[key] = r["category"]
+            if len(descs) < 400:
+                descs.append(r["description"].strip())
     fav = con().execute("""SELECT e.account_id FROM entries e JOIN transactions t ON t.id=e.tx_id
         JOIN accounts a ON a.id=e.account_id WHERE a.archived=0 AND t.date >= date('now','-120 days')
         GROUP BY e.account_id ORDER BY COUNT(*) DESC LIMIT 1""").fetchone()
-    return jsonify(accounts=accts, totals=totals(accts), account_types=db.account_types(), default_account_id=fav[0] if fav else None, categories=cats, years=years,
-                   descriptions=descs, access=auth_state(), password_set=password_set(),
+    return jsonify(accounts=accts, totals=totals(accts), account_types=db.account_types(), version=VERSION, default_account_id=fav[0] if fav else None, categories=cats, years=years,
+                   descriptions=descs, desc_categories=desc_cats, access=auth_state(), password_set=password_set(),
                    currency=os.environ.get("CURRENCY", "EUR"), locale=os.environ.get("LOCALE", "en-IE"))
 
 
@@ -1178,3 +1186,8 @@ def ask():
 @app.get("/healthz")
 def healthz():
     return "ok"
+
+
+@app.get("/api/version")
+def version():
+    return jsonify(version=VERSION)

@@ -91,7 +91,13 @@ async function route() {
 window.addEventListener('hashchange', route);
 window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(() => S.redraw && S.redraw(), 150); });
 
+function verNum(v) { return String(v || '0').replace(/^v/, '').split(/[.-]/).slice(0, 3).map(n => parseInt(n, 10) || 0).reduce((a, n) => a * 1000 + n, 0); }
+function serverOutdated() {
+  if (!window.AccountsApp || window.AccountsLocal || !AccountsApp.backendVersion) return false;
+  try { return verNum(S.boot.version) < verNum(AccountsApp.backendVersion()); } catch (e) { return false; }
+}
 function banner() {
+  if (serverOutdated()) return `<div class="banner"><span><b>Your server is older than this app</b> (server ${esc(S.boot.version || 'before 2.2.1')}). Redeploy the stack in Dockhand with a rebuild to get the latest pages.</span></div>`;
   if (S.boot.password_set || window.AccountsLocal) return '';
   return `<div class="banner"><span><b>No password set.</b> Anyone who can reach this page can see your finances.</span><a class="btn" href="#/settings">Secure it</a></div>`;
 }
@@ -166,7 +172,7 @@ VIEWS.transactions = async function () {
     <div class="row"><a class="btn" href="/api/export.csv">Export CSV</a><button class="btn primary" onclick="openTx()">+ Add</button></div></div>
   <div class="card">
     <div class="row" style="margin-bottom:14px">
-      <input class="input" id="fQ" placeholder="Search description, details, category…" value="${esc(f.q)}" style="flex:1;min-width:200px">
+      <input class="input" id="fQ" placeholder="Search description, details, category…" value="${esc(f.q)}" style="flex:1 1 200px">
       <select class="input" id="fYear"><option value="">All years</option>${S.boot.years.map(y => `<option ${y === f.year ? 'selected' : ''}>${y}</option>`).join('')}</select>
       <select class="input" id="fMonth" ${f.year ? '' : 'disabled'}><option value="">All months</option>${months}</select>
       <select class="input" id="fCat"><option value="">All categories</option>${S.boot.categories.map(c => `<option value="${c.id}" ${String(c.id) === String(f.category_id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
@@ -279,7 +285,7 @@ VIEWS.analysis = async function (arg) {
         <div class="v amount">${fm0(-c.total)}<span class="s">${fm0(-c.avg_month)}/mo${c.prev < 0 && p != null ? ` · <span class="${p > 0 ? 'down' : 'up'}">${p > 0 ? '▲' : '▼'}${Math.abs(p).toFixed(0)}%</span>` : ''}</span></div></div>`; }).join('') || '<div class="empty">No spending</div>'}</div>
     <div>
       <div class="card"><div class="card-head"><h2>Top payees</h2></div>
-        <table class="table"><tbody>${d.payees.map(p => `<tr><td class="desc">${esc(p.name)}<span class="d2">${p.count} payment${p.count === 1 ? '' : 's'}</span></td><td class="amount">${fm(p.total)}</td></tr>`).join('') || '<tr><td class="empty">Add descriptions to see payees</td></tr>'}</tbody></table></div>
+        <div class="scroll"><table class="table"><tbody>${d.payees.map(p => `<tr><td class="desc">${esc(p.name)}<span class="d2">${p.count} payment${p.count === 1 ? '' : 's'}</span></td><td class="amount">${fm(p.total)}</td></tr>`).join('') || '<tr><td class="empty">Add descriptions to see payees</td></tr>'}</tbody></table></div></div>
       <div class="card mt"><div class="card-head"><h2>Spending by weekday</h2></div><div class="chart" id="chW"></div></div>
     </div>
   </div>
@@ -288,7 +294,7 @@ VIEWS.analysis = async function (arg) {
     <tbody>${spendCats.map(c => `<tr><td>${esc(c.category)}</td>${c.months.map(v => `<td style="background:${heatColor(v)}">${v < 0 ? Math.round(-v).toLocaleString() : ''}</td>`).join('')}<td><b>${Math.round(-c.total).toLocaleString()}</b></td></tr>`).join('')}</tbody></table></div></div>
   <div class="grid g-2 mt">
     <div class="card"><div class="card-head"><h2>Year over year</h2><div class="legend"><span><i style="background:var(--series-1)"></i>Income</span><span><i style="background:var(--series-2)"></i>Spending</span></div></div><div class="chart" id="chY"></div></div>
-    <div class="card"><div class="card-head"><h2>Profit / loss by year</h2></div><table class="table"><tbody>${d.years_summary.slice().reverse().map(y => `<tr><td><a href="#/analysis/${y.year}">${y.year}</a></td><td class="amount muted">${fm0(y.income)} in</td><td class="amount muted hide-sm">${fm0(y.spending)} out</td><td class="amount ${y.net >= 0 ? 'in' : 'down'}">${y.net >= 0 ? '+' : ''}${fm0(y.net)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="card"><div class="card-head"><h2>Profit / loss by year</h2></div><div class="scroll"><table class="table"><tbody>${d.years_summary.slice().reverse().map(y => `<tr><td><a href="#/analysis/${y.year}">${y.year}</a></td><td class="amount muted">${fm0(y.income)} in</td><td class="amount muted hide-sm">${fm0(y.spending)} out</td><td class="amount ${y.net >= 0 ? 'in' : 'down'}">${y.net >= 0 ? '+' : ''}${fm0(y.net)}</td></tr>`).join('')}</tbody></table></div></div>
   </div>`;
   S.redraw = () => {
     barChart($('#chM'), { labels: d.months.map(m => shortMonth(m.month)), titles: d.months.map(m => monthName(m.month)), height: 260,
@@ -627,6 +633,7 @@ VIEWS.settings = async function () {
 
     <div class="card"><div class="card-head"><h2>Data & appearance</h2></div>
       <div class="grid">
+        <div class="small muted">${window.AccountsLocal ? 'Phone-only mode' : 'Server'} version ${esc(S.boot.version || '?')}</div>
         <div class="row"><a class="btn" href="/api/export.csv">Export CSV</a><a class="btn" href="/api/backup">Download database backup</a></div>
         <div class="row"><span>Theme</span><div class="seg"><button class="${theme === 'dark' ? 'on' : ''}" onclick="setTheme('dark')">Dark</button><button class="${theme === 'light' ? 'on' : ''}" onclick="setTheme('light')">Light</button></div></div>
         ${sec.password_set && sec.access !== 'lan' ? '<div><button class="btn" onclick="logout()">Sign out</button></div>' : ''}
@@ -745,18 +752,49 @@ function renderTxForm() {
       <label class="field">Date<input class="input" type="date" id="txDate" value="${t.date}"></label>
       ${t.mode === 'split' ? '' : `<label class="field">${t.mode === 'transfer' ? 'From account' : 'Account'}<select class="input" id="txAcct">${acctOptions(t.account_id)}</select></label>`}
       ${t.mode === 'transfer' ? `<label class="field">To account<select class="input" id="txTo"><option value="">Choose…</option>${acctOptions(t.to_id)}</select></label>` : ''}
-      <label class="field">Category<input class="input" id="txCat" list="dlCategories" value="${esc(t.category)}" placeholder="${t.mode === 'transfer' ? 'Transfer' : 'e.g. Food'}"></label>
+      <label class="field">Category<input class="input" id="txCat" autocomplete="off" value="${esc(t.category)}" placeholder="${t.mode === 'transfer' ? 'Transfer' : 'e.g. Food'}"><div class="suggest" id="sgCat"></div></label>
     </div>
     ${t.mode === 'split' ? `<div class="grid" id="splitRows">${t.rows.map((r, i) => `<div class="split-row"><select class="input" data-i="${i}" data-f="account_id">${acctOptions(r.account_id)}</select>
       <input class="input amount" data-i="${i}" data-f="amount" value="${r.amount}" placeholder="-0.00"><button class="btn ghost icon" onclick="TX.rows.splice(${i},1);syncTx(true)">✕</button></div>`).join('')}
       <div><button class="btn small" onclick="syncTx();TX.rows.push({account_id:TX.account_id,amount:''});renderTxForm()">+ Add account line</button>
       <span class="small muted" style="margin-left:8px">Negative = money out, positive = money in</span></div></div>` : ''}
-    <label class="field">Description<input class="input" id="txDesc" list="dlDescriptions" value="${esc(t.description)}" placeholder="e.g. Tesco, AIB, Zooplus"></label>
+    <label class="field">Description<input class="input" id="txDesc" autocomplete="off" value="${esc(t.description)}" placeholder="e.g. Tesco, AIB, Zooplus"><div class="suggest" id="sgDesc"></div></label>
     <div class="grid g-2">
       <label class="field">More details<input class="input" id="txDet" value="${esc(t.details)}"></label>
       <label class="field">Repeats<select class="input" id="txRep">${['', 'Weekly', 'Monthly', 'Quarterly', 'Annual'].map(r => `<option value="${r}" ${r === t.repeat ? 'selected' : ''}>${r || 'Does not repeat'}</option>`).join('')}${t.repeat && !['Weekly', 'Monthly', 'Quarterly', 'Annual'].includes(t.repeat) ? `<option selected>${esc(t.repeat)}</option>` : ''}</select></label>
     </div>`;
-  $('#txBody').querySelectorAll('input').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter' && i.id !== 'txCat' && i.id !== 'txDesc') saveTx(); }));
+  $('#txBody').querySelectorAll('input').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') saveTx(); }));
+  setupSuggest();
+}
+/* lightweight suggestions: one row of tappable chips instead of the phone's full-screen datalist */
+function matches(list, q, n) {
+  q = q.trim().toLowerCase();
+  if (!q) return list.slice(0, n);
+  const starts = list.filter(x => x.toLowerCase().startsWith(q));
+  const inside = list.filter(x => !x.toLowerCase().startsWith(q) && x.toLowerCase().includes(q));
+  return starts.concat(inside).filter(x => x.toLowerCase() !== q).slice(0, n);
+}
+function setupSuggest() {
+  const cats = S.boot.categories.filter(c => c.kind !== 'system').slice().sort((a, b) => (b.n - a.n) || a.name.localeCompare(b.name)).map(c => c.name);
+  const cat = $('#txCat'), desc = $('#txDesc'), sc = $('#sgCat'), sd = $('#sgDesc');
+  const chips = (box, items, pick) => {
+    box.innerHTML = items.map(x => `<button type="button" class="chip">${esc(x)}</button>`).join('');
+    box.querySelectorAll('button').forEach((b, k) => b.addEventListener('mousedown', e => { e.preventDefault(); pick(items[k]); }));
+    box.querySelectorAll('button').forEach((b, k) => b.addEventListener('click', e => { e.preventDefault(); pick(items[k]); }));
+  };
+  const showCat = () => chips(sc, matches(cats, cat.value, 12), v => { cat.value = v; sc.innerHTML = ''; });
+  const showDesc = () => {
+    if (!desc.value.trim()) { sd.innerHTML = ''; return; }
+    chips(sd, matches(S.boot.descriptions, desc.value, 8), v => {
+      desc.value = v; sd.innerHTML = '';
+      const c = (S.boot.desc_categories || {})[v.toLowerCase()];
+      if (c && !cat.value.trim()) { cat.value = c; sc.innerHTML = ''; }
+    });
+  };
+  cat.addEventListener('input', showCat); cat.addEventListener('focus', showCat);
+  cat.addEventListener('blur', () => setTimeout(() => { sc.innerHTML = ''; }, 150));
+  desc.addEventListener('input', showDesc); desc.addEventListener('focus', showDesc);
+  desc.addEventListener('blur', () => setTimeout(() => { sd.innerHTML = ''; }, 150));
 }
 function syncTx(rerender) {
   const t = TX, g = id => $('#' + id);

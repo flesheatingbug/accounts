@@ -590,6 +590,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String backendVersion() {
+            return getString(R.string.backend_version);
+        }
+
+        @JavascriptInterface
         public String notifyStatus() {
             return Notify.allowed(MainActivity.this) ? "on" : "off";
         }
