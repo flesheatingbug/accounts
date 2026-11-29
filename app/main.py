@@ -1,4 +1,7 @@
 import csv
+import gzip
+import hashlib
+import mimetypes
 import datetime as dt
 import io
 import ipaddress
@@ -137,22 +140,83 @@ def _check_current_password(data):
 
 
 # ---------------------------------------------------------------- pages
+# ---------------------------------------------------------------- static files (cached, compressed)
+_static_cache = {}
+
+
+def _static(name):
+    """Read a static file once; keep raw + gzipped bytes and a content hash for cache-busting."""
+    path = os.path.realpath(os.path.join(STATIC, name))
+    if not path.startswith(os.path.realpath(STATIC) + os.sep) or not os.path.isfile(path):
+        abort(404)
+    mtime = os.path.getmtime(path)
+    hit = _static_cache.get(path)
+    if not hit or hit["mtime"] != mtime:
+        raw = open(path, "rb").read()
+        mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        if name.endswith(".html"):  # point at versioned assets so browsers can cache them for good
+            text = raw.decode()
+            for asset in ("app.css", "app.js", "charts.js", "bridge.js"):
+                text = text.replace(f"/static/{asset}\"", f"/static/{asset}?v={_asset_hash(asset)}\"")
+            raw = text.encode()
+        hit = {"mtime": mtime, "raw": raw, "gz": gzip.compress(raw, 6), "mime": mime,
+               "etag": hashlib.md5(raw).hexdigest()[:16]}
+        _static_cache[path] = hit
+    return hit
+
+
+def _asset_hash(name):
+    return _static(name)["etag"][:10]
+
+
+def _send_static(name, immutable=False):
+    f = _static(name)
+    if request.headers.get("If-None-Match", "").strip('"') == f["etag"]:
+        resp = app.response_class(status=304)
+    else:
+        use_gz = "gzip" in request.headers.get("Accept-Encoding", "").lower() and len(f["raw"]) > 1024
+        resp = app.response_class(f["gz"] if use_gz else f["raw"], mimetype=f["mime"])
+        if use_gz:
+            resp.headers["Content-Encoding"] = "gzip"
+        resp.headers["Vary"] = "Accept-Encoding"
+    resp.headers["ETag"] = f'"{f["etag"]}"'
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable" if immutable else "no-cache"
+    return resp
+
+
+@app.after_request
+def _compress(resp):
+    """gzip JSON/CSV API responses - most of the wait on a phone over the internet is transfer time."""
+    if (resp.direct_passthrough or resp.is_streamed or resp.status_code != 200
+            or "Content-Encoding" in resp.headers
+            or resp.mimetype not in ("application/json", "text/csv", "text/plain")
+            or "gzip" not in request.headers.get("Accept-Encoding", "").lower()):
+        return resp
+    data = resp.get_data()
+    if len(data) < 1024:
+        return resp
+    resp.set_data(gzip.compress(data, 5))
+    resp.headers["Content-Encoding"] = "gzip"
+    resp.headers["Vary"] = "Accept-Encoding"
+    return resp
+
+
 @app.get("/")
 @require_auth
 def index():
-    return send_from_directory(STATIC, "index.html")
+    return _send_static("index.html")
 
 
 @app.get("/static/<path:p>")
 def static_files(p):
-    return send_from_directory(STATIC, p)
+    return _send_static(p, immutable=bool(request.args.get("v")))
 
 
 @app.get("/login")
 def login_page():
     if auth_state():
         return redirect("/")
-    return send_from_directory(STATIC, "login.html")
+    return _send_static("login.html")
 
 
 @app.post("/api/login")
@@ -385,10 +449,9 @@ def bootstrap():
             LEFT JOIN categories c ON c.id = t.category_id
             WHERE t.description != '' AND COALESCE(c.kind,'normal') != 'system' ORDER BY t.date DESC, t.id DESC LIMIT 5000"""):
         key = r["description"].strip().lower()
-        if key not in desc_cats:
+        if key not in desc_cats and len(descs) < 400:
             desc_cats[key] = r["category"]
-            if len(descs) < 400:
-                descs.append(r["description"].strip())
+            descs.append(r["description"].strip())
     fav = con().execute("""SELECT e.account_id FROM entries e JOIN transactions t ON t.id=e.tx_id
         JOIN accounts a ON a.id=e.account_id WHERE a.archived=0 AND t.date >= date('now','-120 days')
         GROUP BY e.account_id ORDER BY COUNT(*) DESC LIMIT 1""").fetchone()

@@ -28,10 +28,18 @@ function delta(cur, prev, goodWhenDown, label = 'vs last month') {
   return `<span class="${good ? 'up' : 'down'}">${up ? '▲' : '▼'} ${Math.abs(p).toFixed(0)}%</span> <span class="muted">${label}</span>`;
 }
 
+let busy = 0;
+function setBusy(d) {
+  busy = Math.max(0, busy + d);
+  const bar = document.getElementById('busy');
+  if (bar) bar.classList.toggle('on', busy > 0);
+}
 async function api(path, opts = {}) {
   const o = { headers: { 'X-Requested-With': 'accounts' }, ...opts };
   if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers['Content-Type'] = 'application/json'; delete o.json; }
-  const r = await fetch(path, o);
+  setBusy(1);
+  let r;
+  try { r = await fetch(path, o); } finally { setBusy(-1); }
   if (r.status === 401) { location.href = '/login'; throw new Error('unauthorised'); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `Request failed (${r.status})`);
@@ -86,7 +94,9 @@ async function route() {
   const [name, arg] = (location.hash.replace(/^#\/?/, '') || 'overview').split('/');
   const v = VIEWS[name] ? name : 'overview';
   renderNav(v);
-  try { await VIEWS[v](arg); } catch (e) { if (e.message !== 'unauthorised') $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
+  const main = $('#view');
+  main.classList.add('loading');
+  try { await VIEWS[v](arg); main.classList.remove('loading'); if (S.lastView !== location.hash) { window.scrollTo(0, 0); S.lastView = location.hash; } } catch (e) { main.classList.remove('loading'); if (e.message !== 'unauthorised') $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
 }
 window.addEventListener('hashchange', route);
 window.addEventListener('resize', () => { clearTimeout(window._rz); window._rz = setTimeout(() => S.redraw && S.redraw(), 150); });
@@ -878,12 +888,12 @@ async function saveTx() {
   const body = { date: t.date, category: t.category || (t.mode === 'transfer' ? 'Transfer' : ''), description: t.description, details: t.details, repeat: t.repeat, entries };
   try {
     await api(t.id ? '/api/transactions/' + t.id : '/api/transactions', { method: t.id ? 'PUT' : 'POST', json: body });
-    toast(t.id ? 'Saved' : 'Added'); closeTx(); await loadBoot(); route();
+    toast(t.id ? 'Saved' : 'Added'); closeTx(); await Promise.all([loadBoot(), route()]);
   } catch (e) { toast(e.message, 1); }
 }
 async function deleteTx() {
   if (!TX || !TX.id || !confirm('Delete this transaction?')) return;
-  await api('/api/transactions/' + TX.id, { method: 'DELETE' }); toast('Deleted'); closeTx(); await loadBoot(); route();
+  await api('/api/transactions/' + TX.id, { method: 'DELETE' }); toast('Deleted'); closeTx(); await Promise.all([loadBoot(), route()]);
 }
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && TX) closeTx();

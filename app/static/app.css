@@ -283,3 +283,11 @@ details summary { list-style-position: inside; }
   .modal .mf .btn.primary::before { content: "✓"; font-weight: 800; }
   .modal .mf { padding-bottom: 84px; }
 }
+
+/* thin progress bar while the server is answering, and a fade on the page being replaced */
+#busy { position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 300; pointer-events: none; opacity: 0; transition: opacity .15s;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 50% 100%; background-repeat: no-repeat; }
+#busy.on { opacity: 1; animation: busy 0.9s linear infinite; transition-delay: .08s; }
+@keyframes busy { from { background-position: -50% 0; } to { background-position: 150% 0; } }
+main.loading { opacity: .55; transition: opacity .12s .08s; pointer-events: none; }
+main { transition: opacity .1s; }

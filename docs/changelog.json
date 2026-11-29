@@ -1,5 +1,13 @@
 [
   {
+    "version": "2.4.3",
+    "date": "2026-11-29",
+    "items": [
+      "Faster web version: compressed responses (up to 12× smaller), app code cached by the browser, fewer round trips after saving",
+      "A thin progress bar shows the moment you tap, while the server answers"
+    ]
+  },
+  {
     "version": "2.4.2",
     "date": "2026-11-29",
     "items": [
