@@ -1,5 +1,12 @@
 [
   {
+    "version": "2.4.2",
+    "date": "2026-11-29",
+    "items": [
+      "On phones, Save floats above the keyboard when adding or editing anything"
+    ]
+  },
+  {
     "version": "2.4",
     "date": "2026-11-28",
     "items": [
