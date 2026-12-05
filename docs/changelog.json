@@ -1,5 +1,13 @@
 [
   {
+    "version": "2.5",
+    "date": "2026-12-05",
+    "items": [
+      "Search bar along the top of every page: transactions, accounts, categories and pages as you type",
+      "Press / to jump to search; Enter searches all transactions; pick a result to open or filter by it"
+    ]
+  },
+  {
     "version": "2.4.3",
     "date": "2026-11-29",
     "items": [

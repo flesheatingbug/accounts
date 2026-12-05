@@ -900,5 +900,81 @@ document.addEventListener('keydown', e => {
   if (e.key.toLowerCase() === 'n' && !TX && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName) && !e.ctrlKey && !e.metaKey) { e.preventDefault(); openTx(); }
 });
 
+
+/* ---------------------------------------------------------------- global search */
+const SR = { items: [], sel: -1, seq: 0 };
+function hl(text, q) {
+  const t = esc(text || ''); if (!q) return t;
+  const i = String(text || '').toLowerCase().indexOf(q.toLowerCase());
+  if (i < 0) return t;
+  return esc(text.slice(0, i)) + '<mark>' + esc(text.slice(i, i + q.length)) + '</mark>' + esc(text.slice(i + q.length));
+}
+const PAGES = [['Overview', '#/overview'], ['Transactions', '#/transactions'], ['Monthly', '#/monthly'], ['Analysis', '#/analysis'],
+  ['Recurring bills', '#/recurring'], ['Ask AI', '#/ask'], ['Accounts & categories', '#/accounts'], ['Settings', '#/settings'],
+  ['Security · password & two-factor', '#/settings/security'], ['Reminders & notifications', '#/settings/reminders'],
+  ['Import spreadsheet · backups', '#/settings/data'], ['Theme · dark / light', '#/settings/appearance']];
+function goTx(filter) { S.txFilter = { q: '', year: '', month: '', category_id: '', account_id: '', ...filter }; if (location.hash === '#/transactions') route(); else location.hash = '#/transactions'; }
+async function runSearch() {
+  const q = $('#q').value.trim(), box = $('#results'), id = ++SR.seq;
+  if (!q) { box.classList.remove('open'); SR.items = []; return; }
+  const lq = q.toLowerCase();
+  const items = [];
+  const pages = PAGES.filter(([n]) => n.toLowerCase().includes(lq)).slice(0, 3);
+  const accts = (S.boot ? S.boot.accounts : []).filter(a => a.name.toLowerCase().includes(lq)).slice(0, 4);
+  const cats = (S.boot ? S.boot.categories : []).filter(c => c.kind !== 'system' && c.name.toLowerCase().includes(lq)).slice(0, 4);
+  accts.forEach(a => items.push({ grp: 'Accounts', html: `<div class="desc">${hl(a.name, q)}<span class="d2">${esc(a.type)}${a.archived ? ' · closed' : ''}</span></div><div class="amount">${fm(a.balance)}</div>`, go: () => goTx({ account_id: String(a.id) }) }));
+  cats.forEach(c => items.push({ grp: 'Categories', html: `<div class="desc"><span class="chip"><i style="background:${catColor(c.name)}"></i>${hl(c.name, q)}</span><span class="d2">${c.n} transactions</span></div>`, go: () => goTx({ category_id: String(c.id) }) }));
+  pages.forEach(([n, h]) => items.push({ grp: 'Pages', html: `<div class="desc">${hl(n, q)}</div><span class="chev">›</span>`, go: () => { location.hash = h; } }));
+  items.push({ grp: 'Transactions', html: `<div class="desc">Search all transactions for “${esc(q)}”</div><span class="chev">↵</span>`, go: () => goTx({ q }), all: true });
+  render(items, true);
+  try {
+    const r = await api('/api/transactions?limit=8&q=' + encodeURIComponent(q));
+    if (id !== SR.seq) return;
+    const txs = r.rows.map(t => ({ grp: 'Transactions', html: `<div class="desc">${hl(t.description || t.category || '—', q)}<span class="d2">${fdate(t.date)} · ${hl(t.category || '', q)}${t.details ? ' · ' + hl(t.details, q) : ''}</span></div><div class="amount ${t.net > 0 ? 'in' : ''}">${amt(t)}</div>`, go: () => openTx(t.id) }));
+    const all = items.pop();
+    if (r.total > txs.length) all.html = `<div class="desc">See all ${r.total.toLocaleString()} matching transactions</div><span class="chev">↵</span>`;
+    render(items.concat(txs, r.total ? [all] : []), false);
+  } catch (e) { /* keep the instant results */ }
+  function render(list, pending) {
+    SR.items = list; SR.sel = list.length ? 0 : -1;
+    let html = '', last = '';
+    list.forEach((it, i) => {
+      if (it.grp !== last) { html += `<div class="grp">${it.grp}</div>`; last = it.grp; }
+      html += `<div class="it ${i === SR.sel ? 'sel' : ''}" data-i="${i}" role="option">${it.html}</div>`;
+    });
+    if (!pending && !list.length) html = `<div class="empty-r">Nothing matches “${esc(q)}”.</div>`;
+    box.innerHTML = html; box.classList.add('open');
+  }
+}
+function pickSearch(i) {
+  const it = SR.items[i]; if (!it) return;
+  $('#results').classList.remove('open'); $('#q').blur();
+  if (!it.all) $('#q').value = '';
+  it.go();
+}
+function setupSearch() {
+  const q = $('#q'), box = $('#results');
+  q.addEventListener('input', () => { clearTimeout(SR.t); SR.t = setTimeout(runSearch, 160); });
+  q.addEventListener('focus', () => { if (q.value.trim()) runSearch(); });
+  q.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (!SR.items.length) return;
+      SR.sel = (SR.sel + (e.key === 'ArrowDown' ? 1 : -1) + SR.items.length) % SR.items.length;
+      box.querySelectorAll('.it').forEach(el => el.classList.toggle('sel', +el.dataset.i === SR.sel));
+      const el = box.querySelector('.it.sel'); if (el) el.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (SR.sel >= 0 && box.classList.contains('open')) pickSearch(SR.sel);
+      else if (q.value.trim()) { box.classList.remove('open'); goTx({ q: q.value.trim() }); q.blur(); }
+    } else if (e.key === 'Escape') { box.classList.remove('open'); q.blur(); }
+  });
+  box.addEventListener('mousedown', e => { const it = e.target.closest('.it'); if (it) { e.preventDefault(); pickSearch(+it.dataset.i); } });
+  document.addEventListener('click', e => { if (!e.target.closest('#search')) box.classList.remove('open'); });
+  document.addEventListener('keydown', e => {
+    if (e.key === '/' && !TX && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) { e.preventDefault(); q.focus(); q.select(); }
+  });
+}
+
 /* ---------------------------------------------------------------- start */
+setupSearch();
 loadBoot().then(route).then(() => { if (location.search.includes('add=1')) { history.replaceState(null, '', location.pathname + location.hash); openTx(); } });

@@ -291,3 +291,31 @@ details summary { list-style-position: inside; }
 @keyframes busy { from { background-position: -50% 0; } to { background-position: 150% 0; } }
 main.loading { opacity: .55; transition: opacity .12s .08s; pointer-events: none; }
 main { transition: opacity .1s; }
+
+/* global search bar */
+.content { min-width: 0; display: flex; flex-direction: column; }
+.topbar { position: sticky; top: 0; z-index: 45; padding: 14px 32px 0; max-width: 1400px; width: 100%;
+  background: linear-gradient(var(--bg) 70%, transparent); }
+.search { position: relative; max-width: 560px; display: flex; align-items: center; gap: 10px; background: var(--surface-1);
+  border: 1px solid var(--border); border-radius: 12px; padding: 0 12px; transition: border-color .15s, box-shadow .15s; }
+.search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.search > svg { width: 18px; height: 18px; color: var(--text-muted); flex: none; }
+.search input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; padding: 10px 0; font-size: 14px; }
+.search input::-webkit-search-cancel-button { filter: grayscale(1); }
+.results { position: absolute; top: calc(100% + 6px); left: 0; right: 0; background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: 14px; box-shadow: var(--shadow); max-height: min(70vh, 560px); overflow: auto; display: none; padding: 6px; }
+.results.open { display: block; }
+.results .grp { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); padding: 8px 10px 4px; }
+.results .it { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 9px; cursor: pointer; }
+.results .it.sel, .results .it:hover { background: var(--surface-2); }
+.results .it .desc { flex: 1; min-width: 0; }
+.results .it .desc .d2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.results .it mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+.results .empty-r { padding: 14px 10px; color: var(--text-muted); font-size: 13px; }
+main { padding-top: 18px; }
+@media (max-width: 760px) {
+  .topbar { padding: 10px 14px 0; }
+  .search { max-width: none; }
+  main { padding-top: 12px; }
+  .results { max-height: 65vh; }
+}

@@ -19,7 +19,17 @@
     <button class="btn primary" onclick="openTx()" style="justify-content:center;margin:0 4px 10px">+ Add transaction <span class="kbd" style="color:#fff;border-color:rgba(255,255,255,.4)">N</span></button>
     <div class="access-pill" id="access"></div>
   </aside>
-  <main id="view"></main>
+  <div class="content">
+    <header class="topbar">
+      <div class="search" id="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="q" type="search" placeholder="Search transactions, accounts, categories…" autocomplete="off" enterkeyhint="search" aria-label="Search">
+        <span class="kbd hide-sm">/</span>
+        <div class="results" id="results" role="listbox"></div>
+      </div>
+    </header>
+    <main id="view"></main>
+  </div>
 </div>
 <nav class="mobile-nav" id="mnav"></nav>
 <button class="fab" onclick="openTx()" aria-label="Add transaction">+</button>
