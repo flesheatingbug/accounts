@@ -505,17 +505,68 @@ def bad_request(e):
     return jsonify(error=getattr(e, "description", "Bad request")), 400
 
 
+def _split_parts(data, entries):
+    """Split bill: [{category, amount}] parts of one payment from one account. None if not a split."""
+    parts = data.get("splits") or []
+    if len(parts) < 2:
+        return None
+    if len(entries) != 1:
+        abort(400, "A split bill comes from one account")
+    account = entries[0][0]
+    out = []
+    for p in parts:
+        try:
+            amt = round(float(p.get("amount")), 2)
+        except (TypeError, ValueError):
+            abort(400, "Each part needs an amount")
+        if amt == 0:
+            continue
+        out.append((db.category_id(con(), p.get("category") or "Uncategorised"), account, amt))
+    if len(out) < 2:
+        return None
+    total = round(sum(a for _, _, a in out), 2)
+    if abs(total - round(entries[0][1], 2)) > 0.005:
+        abort(400, f"The parts add up to {abs(total):.2f}, not {abs(entries[0][1]):.2f}")
+    return out
+
+
+def _insert_tx(c, date, cat, desc, det, rep, entries, group=None):
+    cur = c.execute("INSERT INTO transactions(date, category_id, description, details, repeat, split_group) VALUES (?,?,?,?,?,?)",
+                    (date, cat, desc, det, rep, group))
+    c.executemany("INSERT INTO entries(tx_id, account_id, amount) VALUES (?,?,?)", [(cur.lastrowid, a, m) for a, m in entries])
+    return cur.lastrowid
+
+
+def _group_ids(c, tid):
+    row = c.execute("SELECT split_group FROM transactions WHERE id=?", (tid,)).fetchone()
+    if not row:
+        abort(404)
+    if not row["split_group"]:
+        return [tid], None
+    return [r[0] for r in c.execute("SELECT id FROM transactions WHERE split_group=? ORDER BY id", (row["split_group"],))], row["split_group"]
+
+
+def _delete_ids(c, ids):
+    q = ",".join("?" * len(ids))
+    c.execute(f"DELETE FROM entries WHERE tx_id IN ({q})", ids)
+    c.execute(f"DELETE FROM transactions WHERE id IN ({q})", ids)
+
+
 @app.post("/api/transactions")
 @require_auth
 def create_transaction():
-    date, cat, desc, det, rep, entries = _validate_tx(request.get_json(silent=True) or {})
+    data = request.get_json(silent=True) or {}
+    date, cat, desc, det, rep, entries = _validate_tx(data)
     c = con()
-    cur = c.execute("INSERT INTO transactions(date, category_id, description, details, repeat) VALUES (?,?,?,?,?)",
-                    (date, cat, desc, det, rep))
-    c.executemany("INSERT INTO entries(tx_id, account_id, amount) VALUES (?,?,?)",
-                  [(cur.lastrowid, a, m) for a, m in entries])
+    parts = _split_parts(data, entries)
+    if parts:
+        group = secrets.token_hex(6)
+        ids = [_insert_tx(c, date, pc, desc, det, rep, [(acct, amt)], group) for pc, acct, amt in parts]
+        c.commit()
+        return jsonify(ok=True, id=ids[0], ids=ids)
+    tid = _insert_tx(c, date, cat, desc, det, rep, entries)
     c.commit()
-    return jsonify(ok=True, id=cur.lastrowid)
+    return jsonify(ok=True, id=tid)
 
 
 @app.get("/api/transactions/<int:tid>")
@@ -524,32 +575,46 @@ def get_transaction(tid):
     rows = _tx_rows("t.id=?", (tid,))
     if not rows:
         abort(404)
-    return jsonify(rows[0])
+    t = rows[0]
+    if t.get("split_group"):
+        parts = _tx_rows("t.split_group=?", (t["split_group"],))
+        t["split"] = [{"id": p["id"], "category": p["category"], "amount": p["net"]} for p in sorted(parts, key=lambda p: p["id"])]
+        t["split_total"] = round(sum(p["net"] for p in parts), 2)
+    return jsonify(t)
 
 
 @app.put("/api/transactions/<int:tid>")
 @require_auth
 def update_transaction(tid):
-    date, cat, desc, det, rep, entries = _validate_tx(request.get_json(silent=True) or {})
+    data = request.get_json(silent=True) or {}
+    date, cat, desc, det, rep, entries = _validate_tx(data)
     c = con()
-    if not c.execute("SELECT 1 FROM transactions WHERE id=?", (tid,)).fetchone():
-        abort(404)
-    c.execute("UPDATE transactions SET date=?, category_id=?, description=?, details=?, repeat=? WHERE id=?",
+    ids, group = _group_ids(c, tid)
+    parts = _split_parts(data, entries)
+    if parts:  # (re)write the whole bill as a group
+        _delete_ids(c, ids)
+        group = group or secrets.token_hex(6)
+        new_ids = [_insert_tx(c, date, pc, desc, det, rep, [(acct, amt)], group) for pc, acct, amt in parts]
+        c.commit()
+        return jsonify(ok=True, id=new_ids[0], ids=new_ids)
+    if group:  # was a split, now a single payment: keep this row, drop the other parts
+        _delete_ids(c, [i for i in ids if i != tid])
+    c.execute("UPDATE transactions SET date=?, category_id=?, description=?, details=?, repeat=?, split_group=NULL WHERE id=?",
               (date, cat, desc, det, rep, tid))
     c.execute("DELETE FROM entries WHERE tx_id=?", (tid,))
     c.executemany("INSERT INTO entries(tx_id, account_id, amount) VALUES (?,?,?)", [(tid, a, m) for a, m in entries])
     c.commit()
-    return jsonify(ok=True)
+    return jsonify(ok=True, id=tid)
 
 
 @app.delete("/api/transactions/<int:tid>")
 @require_auth
 def delete_transaction(tid):
     c = con()
-    c.execute("DELETE FROM entries WHERE tx_id=?", (tid,))
-    c.execute("DELETE FROM transactions WHERE id=?", (tid,))
+    ids, _ = _group_ids(c, tid)  # deleting part of a split bill deletes the whole bill
+    _delete_ids(c, ids)
     c.commit()
-    return jsonify(ok=True)
+    return jsonify(ok=True, deleted=len(ids))
 
 
 # ---------------------------------------------------------------- API: accounts & categories

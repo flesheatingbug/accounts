@@ -125,11 +125,13 @@ VIEWS.overview = async function () {
   <div class="page-head"><div><h1>Overview</h1><div class="sub">${new Date().toLocaleDateString(S.boot.locale, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</div></div>
     <button class="btn primary hide-sm" onclick="openTx()">+ Add transaction</button></div>
   ${S.boot.years.length ? '' : emptyState()}
-  <div class="grid g-4">
+  <div class="grid g-5">
     <div class="card stat hero"><div class="label">Total balance</div><div class="value">${fm(t.assets)}</div>
       <div class="delta">${t.liabilities ? `Net worth <b>${fm(t.net_worth)}</b> after ${fm(t.liabilities)} owed` : 'Across all active accounts'}</div></div>
     <div class="card stat"><div class="label">Spent this month</div><div class="value">${fm(tm.spending)}</div><div class="delta">${delta(tm.spending, pm.spending, true)}</div></div>
     <div class="card stat"><div class="label">Income this month</div><div class="value">${fm(tm.income)}</div><div class="delta">${delta(tm.income, pm.income, false)}</div></div>
+    <div class="card stat"><div class="label">Net this month</div><div class="value ${tm.income - tm.spending >= 0 ? 'pos' : 'down'}">${fm(tm.income - tm.spending)}</div>
+      <div class="delta muted">Last month ${fm0(pm.income - pm.spending)}</div></div>
     <div class="card stat"><div class="label">Net this year</div><div class="value ${d.ytd.income - d.ytd.spending >= 0 ? 'pos' : ''}">${fm(d.ytd.income - d.ytd.spending)}</div>
       <div class="delta muted">${fm0(d.ytd.income)} in · ${fm0(d.ytd.spending)} out</div></div>
   </div>
@@ -207,7 +209,7 @@ async function loadTx(append) {
   const d = await api('/api/transactions?' + p);
   const html = d.rows.map(t => `<tr class="click" onclick="openTx(${t.id})">
     <td style="white-space:nowrap">${fdate(t.date)}</td>
-    <td class="desc">${esc(t.description || t.category || '—')}${t.repeat ? `<span class="rep">↻ ${esc(t.repeat)}</span>` : ''}${t.details ? `<span class="d2">${esc(t.details)}</span>` : ''}</td>
+    <td class="desc">${esc(t.description || t.category || '—')}${t.split_group ? '<span class="rep" title="Part of a split bill">⑂ split</span>' : ''}${t.repeat ? `<span class="rep">↻ ${esc(t.repeat)}</span>` : ''}${t.details ? `<span class="d2">${esc(t.details)}</span>` : ''}</td>
     <td class="hide-sm"><span class="chip"><i style="background:${catColor(t.category)}"></i>${esc(t.category || 'Uncategorised')}</span></td>
     <td class="hide-sm muted">${t.entries.map(e => esc(e.account)).join(' → ')}</td>
     <td class="amount ${t.net > 0 ? 'in' : ''}">${amt(t)}</td></tr>`).join('');
@@ -776,18 +778,22 @@ let TX = null;
 async function openTx(id) {
   if (!S.boot) await loadBoot();
   const accts = S.boot.accounts;
-  TX = { id: id || null, mode: 'expense', date: today(), amount: '', account_id: S.boot.default_account_id || (accts.find(a => !a.archived) || {}).id, to_id: '', category: '', description: '', details: '', repeat: '', rows: [] };
+  TX = { id: id || null, mode: 'expense', date: today(), amount: '', account_id: S.boot.default_account_id || (accts.find(a => !a.archived) || {}).id, to_id: '', category: '', description: '', details: '', repeat: '', rows: [], splits: null, parts: 0 };
   if (id) {
     const t = await api('/api/transactions/' + id);
     Object.assign(TX, { date: t.date, category: t.category === 'Uncategorised' ? '' : t.category, description: t.description, details: t.details, repeat: t.repeat });
     const e = t.entries;
-    if (e.length === 1) { TX.mode = e[0].amount < 0 ? 'expense' : 'income'; TX.amount = Math.abs(e[0].amount); TX.account_id = e[0].account_id; }
+    if (t.split && t.split.length > 1) {
+      TX.mode = t.split_total < 0 ? 'expense' : 'income'; TX.amount = Math.abs(t.split_total); TX.account_id = e[0].account_id; TX.category = '';
+      TX.splits = t.split.map(p => ({ category: p.category === 'Uncategorised' ? '' : p.category, amount: Math.abs(p.amount) }));
+      TX.parts = t.split.length;
+    } else if (e.length === 1) { TX.mode = e[0].amount < 0 ? 'expense' : 'income'; TX.amount = Math.abs(e[0].amount); TX.account_id = e[0].account_id; }
     else if (e.length === 2 && Math.abs(e[0].amount + e[1].amount) < 0.005) {
       TX.mode = 'transfer'; const from = e.find(x => x.amount < 0); const to = e.find(x => x.amount > 0);
       TX.amount = Math.abs(from.amount); TX.account_id = from.account_id; TX.to_id = to.account_id;
     } else { TX.mode = 'split'; TX.rows = e.map(x => ({ account_id: x.account_id, amount: x.amount })); }
   }
-  $('#txTitle').textContent = id ? 'Edit transaction' : 'Add transaction';
+  $('#txTitle').textContent = id ? (TX.splits ? 'Edit split bill' : 'Edit transaction') : 'Add transaction';
   $('#txDelete').style.display = id ? '' : 'none';
   renderTxForm();
   $('#txModal').classList.add('open');
@@ -798,7 +804,9 @@ function acctOptions(sel) {
 }
 function renderTxForm() {
   const t = TX;
-  const modes = [['expense', 'Expense'], ['income', 'Income'], ['transfer', 'Transfer'], ['split', 'Split']];
+  const modes = [['expense', 'Expense'], ['income', 'Income'], ['transfer', 'Transfer'], ['split', 'Multi-account']];
+  const canSplit = t.mode === 'expense' || t.mode === 'income';
+  const splitting = canSplit && t.splits;
   $('#txBody').innerHTML = `
     <div class="seg" style="justify-self:start">${modes.map(([k, n]) => `<button class="${t.mode === k ? 'on' : ''}" onclick="txMode('${k}')">${n}</button>`).join('')}</div>
     ${t.mode !== 'split' ? `<input class="input amount-input" id="txAmount" inputmode="decimal" placeholder="0.00" value="${t.amount}">` : ''}
@@ -806,8 +814,17 @@ function renderTxForm() {
       <label class="field">Date<input class="input" type="date" id="txDate" value="${t.date}"></label>
       ${t.mode === 'split' ? '' : `<label class="field">${t.mode === 'transfer' ? 'From account' : 'Account'}<select class="input" id="txAcct">${acctOptions(t.account_id)}</select></label>`}
       ${t.mode === 'transfer' ? `<label class="field">To account<select class="input" id="txTo"><option value="">Choose…</option>${acctOptions(t.to_id)}</select></label>` : ''}
-      <label class="field">Category<input class="input" id="txCat" autocomplete="off" value="${esc(t.category)}" placeholder="${t.mode === 'transfer' ? 'Transfer' : 'e.g. Food'}"><div class="suggest" id="sgCat"></div></label>
+      ${splitting ? '' : `<label class="field">Category<input class="input" id="txCat" autocomplete="off" value="${esc(t.category)}" placeholder="${t.mode === 'transfer' ? 'Transfer' : 'e.g. Food'}"><div class="suggest" id="sgCat"></div>
+        ${canSplit ? '<button type="button" class="linkbtn" onclick="startSplit()">⑂ Split between categories</button>' : ''}</label>`}
     </div>
+    ${splitting ? `<div class="splitbox">
+      <div class="row" style="justify-content:space-between"><b>Split between categories</b><button type="button" class="linkbtn" onclick="stopSplit()">Don't split</button></div>
+      <div class="grid" id="splitParts">${t.splits.map((p, i) => `<div class="part-row">
+        <div class="part-cat"><input class="input" data-p="${i}" data-f="category" autocomplete="off" value="${esc(p.category)}" placeholder="Category"><div class="suggest" id="sgPart${i}"></div></div>
+        <input class="input amount" data-p="${i}" data-f="amount" inputmode="decimal" value="${p.amount}" placeholder="0.00">
+        <button type="button" class="btn ghost icon" aria-label="Remove part" onclick="removePart(${i})">✕</button></div>`).join('')}</div>
+      <div class="row" style="justify-content:space-between"><button type="button" class="btn small" onclick="addPart()">+ Add part</button><span class="small" id="splitLeft"></span></div>
+    </div>` : ''}
     ${t.mode === 'split' ? `<div class="grid" id="splitRows">${t.rows.map((r, i) => `<div class="split-row"><select class="input" data-i="${i}" data-f="account_id">${acctOptions(r.account_id)}</select>
       <input class="input amount" data-i="${i}" data-f="amount" value="${r.amount}" placeholder="-0.00"><button class="btn ghost icon" onclick="TX.rows.splice(${i},1);syncTx(true)">✕</button></div>`).join('')}
       <div><button class="btn small" onclick="syncTx();TX.rows.push({account_id:TX.account_id,amount:''});renderTxForm()">+ Add account line</button>
@@ -819,6 +836,7 @@ function renderTxForm() {
     </div>`;
   $('#txBody').querySelectorAll('input').forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') saveTx(); }));
   setupSuggest();
+  if (splitting) setupSplit();
 }
 /* lightweight suggestions: one row of tappable chips instead of the phone's full-screen datalist */
 function matches(list, q, n) {
@@ -828,27 +846,63 @@ function matches(list, q, n) {
   const inside = list.filter(x => !x.toLowerCase().startsWith(q) && x.toLowerCase().includes(q));
   return starts.concat(inside).filter(x => x.toLowerCase() !== q).slice(0, n);
 }
+function catNames() { return S.boot.categories.filter(c => c.kind !== 'system').slice().sort((a, b) => (b.n - a.n) || a.name.localeCompare(b.name)).map(c => c.name); }
+function chipsInto(box, items, pick) {
+  box.innerHTML = items.map(x => `<button type="button" class="chip">${esc(x)}</button>`).join('');
+  box.querySelectorAll('button').forEach((b, k) => b.addEventListener('mousedown', e => { e.preventDefault(); pick(items[k]); }));
+  box.querySelectorAll('button').forEach((b, k) => b.addEventListener('click', e => { e.preventDefault(); pick(items[k]); }));
+}
+function catSuggest(input, box, after) {
+  const cats = catNames();
+  const show = () => chipsInto(box, matches(cats, input.value, 12), v => { input.value = v; box.innerHTML = ''; if (after) after(); });
+  input.addEventListener('input', show); input.addEventListener('focus', show);
+  input.addEventListener('blur', () => setTimeout(() => { box.innerHTML = ''; }, 150));
+}
 function setupSuggest() {
-  const cats = S.boot.categories.filter(c => c.kind !== 'system').slice().sort((a, b) => (b.n - a.n) || a.name.localeCompare(b.name)).map(c => c.name);
   const cat = $('#txCat'), desc = $('#txDesc'), sc = $('#sgCat'), sd = $('#sgDesc');
-  const chips = (box, items, pick) => {
-    box.innerHTML = items.map(x => `<button type="button" class="chip">${esc(x)}</button>`).join('');
-    box.querySelectorAll('button').forEach((b, k) => b.addEventListener('mousedown', e => { e.preventDefault(); pick(items[k]); }));
-    box.querySelectorAll('button').forEach((b, k) => b.addEventListener('click', e => { e.preventDefault(); pick(items[k]); }));
-  };
-  const showCat = () => chips(sc, matches(cats, cat.value, 12), v => { cat.value = v; sc.innerHTML = ''; });
+  const chips = chipsInto;
   const showDesc = () => {
     if (!desc.value.trim()) { sd.innerHTML = ''; return; }
     chips(sd, matches(S.boot.descriptions, desc.value, 8), v => {
       desc.value = v; sd.innerHTML = '';
       const c = (S.boot.desc_categories || {})[v.toLowerCase()];
-      if (c && !cat.value.trim()) { cat.value = c; sc.innerHTML = ''; }
+      if (c && cat && !cat.value.trim()) { cat.value = c; sc.innerHTML = ''; }
     });
   };
-  cat.addEventListener('input', showCat); cat.addEventListener('focus', showCat);
-  cat.addEventListener('blur', () => setTimeout(() => { sc.innerHTML = ''; }, 150));
+  if (cat) catSuggest(cat, sc);
   desc.addEventListener('input', showDesc); desc.addEventListener('focus', showDesc);
   desc.addEventListener('blur', () => setTimeout(() => { sd.innerHTML = ''; }, 150));
+}
+const num = v => Math.abs(parseFloat(String(v ?? '').replace(',', '.'))) || 0;
+function startSplit() {
+  syncTx();
+  TX.splits = [{ category: TX.category, amount: TX.amount ? num(TX.amount) : '' }, { category: '', amount: '' }];
+  if (TX.amount) TX.splits[0].amount = '';
+  renderTxForm();
+  const f = document.querySelector('#splitParts input[data-f="category"]'); if (f) f.focus();
+}
+function stopSplit() {
+  syncTx();
+  const first = (TX.splits || []).find(p => p.category) || {};
+  TX.category = first.category || ''; TX.splits = null; renderTxForm();
+}
+function addPart() { syncTx(); TX.splits.push({ category: '', amount: splitLeft() > 0 ? splitLeft().toFixed(2) : '' }); renderTxForm(); const r = document.querySelectorAll('#splitParts input[data-f="category"]'); r[r.length - 1].focus(); }
+function removePart(i) { syncTx(); TX.splits.splice(i, 1); if (TX.splits.length < 2) return stopSplit(); renderTxForm(); }
+function splitLeft() { return Math.round((num(TX.amount) - (TX.splits || []).reduce((a, p) => a + num(p.amount), 0)) * 100) / 100; }
+function updateSplitLeft() {
+  const el = $('#splitLeft'); if (!el) return;
+  const total = num(TX.amount), sum = TX.splits.reduce((a, p) => a + num(p.amount), 0), left = Math.round((total - sum) * 100) / 100;
+  el.innerHTML = !total ? `Total ${fm(sum)}` : Math.abs(left) < 0.005 ? `<span class="up">✓ Adds up to ${fm(total)}</span>`
+    : left > 0 ? `<span class="down">${fm(left)} left to assign</span>` : `<span class="down">${fm(-left)} over the total</span>`;
+}
+function setupSplit() {
+  document.querySelectorAll('#splitParts input[data-f="category"]').forEach(inp => catSuggest(inp, $('#sgPart' + inp.dataset.p)));
+  document.querySelectorAll('#splitParts input[data-f="amount"]').forEach(inp => {
+    inp.addEventListener('focus', () => { syncTx(); if (!inp.value && splitLeft() > 0) { inp.value = splitLeft().toFixed(2); syncTx(); updateSplitLeft(); inp.select(); } });
+    inp.addEventListener('input', () => { syncTx(); updateSplitLeft(); });
+  });
+  const total = $('#txAmount'); if (total) total.addEventListener('input', () => { syncTx(); updateSplitLeft(); });
+  updateSplitLeft();
 }
 function syncTx(rerender) {
   const t = TX, g = id => $('#' + id);
@@ -856,8 +910,10 @@ function syncTx(rerender) {
   if (g('txDate')) t.date = g('txDate').value;
   if (g('txAcct')) t.account_id = +g('txAcct').value;
   if (g('txTo')) t.to_id = +g('txTo').value;
-  t.category = g('txCat').value; t.description = g('txDesc').value; t.details = g('txDet').value; t.repeat = g('txRep').value;
+  if (g('txCat')) t.category = g('txCat').value;
+  t.description = g('txDesc').value; t.details = g('txDet').value; t.repeat = g('txRep').value;
   document.querySelectorAll('#splitRows [data-i]').forEach(i => { t.rows[+i.dataset.i][i.dataset.f] = i.dataset.f === 'account_id' ? +i.value : i.value; });
+  document.querySelectorAll('#splitParts [data-p]').forEach(i => { if (t.splits && t.splits[+i.dataset.p]) t.splits[+i.dataset.p][i.dataset.f] = i.value; });
   if (rerender) renderTxForm();
 }
 function txMode(m) {
@@ -868,13 +924,24 @@ function txMode(m) {
       : [{ account_id: t.account_id, amount: t.mode === 'expense' ? -a : a }];
   }
   if (m !== 'split' && t.mode === 'split' && t.rows.length) { t.amount = Math.abs(t.rows[0].amount) || ''; t.account_id = t.rows[0].account_id; }
+  if (m === 'transfer' || m === 'split') t.splits = null;
   t.mode = m; renderTxForm();
 }
 function closeTx() { $('#txModal').classList.remove('open'); TX = null; }
 async function saveTx() {
   syncTx(); const t = TX;
-  const amt = Math.abs(parseFloat(String(t.amount).replace(',', '.')));
-  let entries;
+  let amt = Math.abs(parseFloat(String(t.amount).replace(',', '.')));
+  let entries, splits = null;
+  if (t.splits && (t.mode === 'expense' || t.mode === 'income')) {
+    const parts = t.splits.filter(p => num(p.amount) > 0);
+    const sum = Math.round(parts.reduce((a, p) => a + num(p.amount), 0) * 100) / 100;
+    if (parts.length >= 2) {
+      if (!amt) amt = sum;
+      if (Math.abs(sum - amt) > 0.005) return toast(`The parts add up to ${fm(sum)} but the total is ${fm(amt)}`, 1);
+      const sign = t.mode === 'expense' ? -1 : 1;
+      splits = parts.map(p => ({ category: p.category.trim(), amount: sign * num(p.amount) }));
+    } else if (parts.length === 1) { t.category = parts[0].category; if (!amt) amt = sum; }
+  }
   if (t.mode === 'split') entries = t.rows.map(r => ({ account_id: r.account_id, amount: parseFloat(String(r.amount).replace(',', '.')) }));
   else {
     if (!amt) return toast('Enter an amount', 1);
@@ -886,13 +953,14 @@ async function saveTx() {
     }
   }
   const body = { date: t.date, category: t.category || (t.mode === 'transfer' ? 'Transfer' : ''), description: t.description, details: t.details, repeat: t.repeat, entries };
+  if (splits) { body.splits = splits; body.category = ''; }
   try {
     await api(t.id ? '/api/transactions/' + t.id : '/api/transactions', { method: t.id ? 'PUT' : 'POST', json: body });
     toast(t.id ? 'Saved' : 'Added'); closeTx(); await Promise.all([loadBoot(), route()]);
   } catch (e) { toast(e.message, 1); }
 }
 async function deleteTx() {
-  if (!TX || !TX.id || !confirm('Delete this transaction?')) return;
+  if (!TX || !TX.id || !confirm(TX.parts > 1 ? `Delete this split bill (all ${TX.parts} parts)?` : 'Delete this transaction?')) return;
   await api('/api/transactions/' + TX.id, { method: 'DELETE' }); toast('Deleted'); closeTx(); await Promise.all([loadBoot(), route()]);
 }
 document.addEventListener('keydown', e => {

@@ -79,6 +79,10 @@ def init(con=None):
     con.executescript(SCHEMA)
     for name, kind in SYSTEM_CATEGORIES:
         con.execute("INSERT OR IGNORE INTO categories(name, kind) VALUES (?, ?)", (name, kind))
+    # split bills: parts of one payment share a split_group id
+    if "split_group" not in [r[1] for r in con.execute("PRAGMA table_info(transactions)")]:
+        con.execute("ALTER TABLE transactions ADD COLUMN split_group TEXT")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_tx_split ON transactions(split_group)")
     # migrate the original fixed lowercase types
     con.execute("UPDATE accounts SET type='Bank' WHERE type='bank'")
     con.execute("UPDATE accounts SET type='Investment' WHERE type='investment'")

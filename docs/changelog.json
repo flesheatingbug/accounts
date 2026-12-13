@@ -1,5 +1,14 @@
 [
   {
+    "version": "2.6.0",
+    "date": "2026-12-13",
+    "notes": [
+      "Split a bill between categories: one payment, e.g. €109 at the pump as €50 Food + €59 Diesel. Edit or delete it as one bill",
+      "New \"Net this month\" tile on the Overview, next to Net this year",
+      "The old multi-account split is now called \"Multi-account\""
+    ]
+  },
+  {
     "version": "2.5",
     "date": "2026-12-05",
     "items": [
