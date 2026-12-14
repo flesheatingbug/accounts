@@ -55,7 +55,7 @@ async function loadBoot() {
   $('#dlCategories').innerHTML = S.boot.categories.filter(c => c.kind !== 'system').map(c => `<option value="${esc(c.name)}">`).join('');
   $('#dlDescriptions').innerHTML = S.boot.descriptions.map(d => `<option value="${esc(d)}">`).join('');
   const a = S.boot.access;
-  $('#access').innerHTML = a === 'open' ? '<span class="dot warn"></span>No password set'
+  const acc = $('#access'); if (acc) acc.innerHTML = a === 'open' ? '<span class="dot warn"></span>No password set'
     : a === 'lan' ? '<span class="dot"></span>Trusted local network' : '<span class="dot"></span>Signed in';
 }
 
@@ -148,9 +148,9 @@ VIEWS.overview = async function () {
   <div class="grid g-21 mt">
     <div class="card"><div class="card-head"><h2>Balance over time</h2><span class="hint">Sum of account balances at each month end</span></div><div class="chart" id="chNw"></div></div>
     <div class="card"><div class="card-head"><h2>Coming up</h2><a class="small" href="#/recurring">${fm0(-d.recurring)}/mo in bills</a></div>
-      ${d.upcoming.length ? d.upcoming.map(u => `<div class="row" style="justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border);flex-wrap:nowrap">
+      ${d.upcoming.length ? d.upcoming.map(u => `<button type="button" class="due-row" onclick="payDue(${dueRef(u)})" title="Mark as paid or skip">
         <div class="desc" style="min-width:0">${esc(u.description || u.category)}<span class="d2 ${u.days < 0 ? 'down' : ''}">${fdate(u.next_due)} · ${esc(u.when)}</span></div>
-        <div class="amount ${u.amount > 0 ? 'in' : ''}">${u.amount > 0 ? '+' : ''}${fm(u.amount)}</div></div>`).join('')
+        <div class="amount ${u.amount > 0 ? 'in' : ''}">${u.amount > 0 ? '+' : ''}${fm(u.amount)}</div><span class="due-pay">${u.amount > 0 ? 'Received?' : 'Paid?'}</span></button>`).join('')
         : '<div class="muted small">Nothing due in the next 2 weeks. Mark transactions as repeating (Monthly, Weekly…) to see upcoming bills here.</div>'}</div>
   </div>`;
   S.redraw = () => {
@@ -326,7 +326,8 @@ VIEWS.recurring = async function () {
   const active = d.items.filter(i => !i.stale), stale = d.items.filter(i => i.stale);
   const row = i => `<tr><td class="desc">${esc(i.description || i.category)}<span class="d2">${esc(i.category)}</span></td><td><span class="chip">${esc(i.repeat)}</span></td>
     <td class="amount ${i.amount > 0 ? 'in' : ''}">${fm(i.amount)}</td><td class="amount muted hide-sm">${i.monthly ? fm(i.monthly) + '/mo' : '—'}</td>
-    <td class="hide-sm">${fdate(i.last_date)}</td><td>${i.stale ? '<span class="muted">Ended?</span>' : fdate(i.next_due)}</td></tr>`;
+    <td class="hide-sm">${fdate(i.last_date)}</td><td>${i.stale ? '<span class="muted">Ended?</span>' : fdate(i.next_due)}</td>
+    <td class="r"><button class="btn small" onclick="payDue(${dueRef(i)})">${i.amount > 0 ? 'Mark received' : 'Mark paid'}</button></td></tr>`;
   S.redraw = null;
   $('#view').innerHTML = `${banner()}
   <div class="page-head"><div><h1>Recurring</h1><div class="sub">Transactions marked Weekly, Monthly, Quarterly or Annual in the last 13 months</div></div></div>
@@ -335,11 +336,51 @@ VIEWS.recurring = async function () {
     <div class="card stat"><div class="label">Bills per year</div><div class="value">${fm0(-d.monthly_total * 12)}</div></div>
     <div class="card stat"><div class="label">Regular income per month</div><div class="value">${fm(d.monthly_income)}</div></div>
   </div>
-  <div class="card mt"><div class="scroll"><table class="table"><thead><tr><th>Item</th><th>Repeats</th><th class="r">Last amount</th><th class="r hide-sm">Monthly</th><th class="hide-sm">Last paid</th><th>Next due</th></tr></thead>
-    <tbody>${active.map(row).join('') || '<tr><td colspan="6" class="empty">Mark transactions as repeating to track them here.</td></tr>'}</tbody></table></div></div>
+  <div class="card mt"><div class="scroll"><table class="table"><thead><tr><th>Item</th><th>Repeats</th><th class="r">Last amount</th><th class="r hide-sm">Monthly</th><th class="hide-sm">Last paid</th><th>Next due</th><th></th></tr></thead>
+    <tbody>${active.map(row).join('') || '<tr><td colspan="7" class="empty">Mark transactions as repeating to track them here.</td></tr>'}</tbody></table></div></div>
   ${stale.length ? `<div class="card mt"><div class="card-head"><h2>Not seen recently</h2><span class="hint">Probably finished or cancelled – not counted above</span></div><div class="scroll"><table class="table"><tbody>${stale.map(row).join('')}</tbody></table></div></div>` : ''}`;
 };
 
+
+/* mark an upcoming charge as paid / skip it */
+S.dues = [];
+function dueRef(u) { S.dues.push(u); return S.dues.length - 1; }
+async function payDue(ref) {
+  const u = typeof ref === 'number' ? S.dues[ref] : ref;
+  let src = null;
+  try { src = await api('/api/transactions/' + u.last_id); } catch (e) { }
+  const income = u.amount > 0, single = !src || src.entries.length === 1;
+  const acct = src && single ? src.entries[0].account_id : null;
+  const date = u.next_due <= today() ? u.next_due : today();
+  S.due = u;
+  formModal(`${income ? 'Received' : 'Paid'}: ${u.description || u.category}`, `
+    <div class="small muted">${esc(u.category)} · ${esc(u.repeat)} · due ${fdate(u.next_due)} (${esc(u.when)})</div>
+    <label class="field">Amount<input class="input amount" id="pdAmount" inputmode="decimal" value="${Math.abs(u.amount).toFixed(2)}"></label>
+    <label class="field">Date ${income ? 'received' : 'paid'}<input class="input" type="date" id="pdDate" value="${date}"></label>
+    ${single ? `<label class="field">Account<select class="input" id="pdAcct">${S.boot.accounts.filter(a => !a.archived || a.id === acct).map(a => `<option value="${a.id}" ${a.id === acct ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>`
+      : `<div class="small muted">Spread over ${src.entries.length} accounts like last time.</div>`}
+    <div class="small muted">Last time ${fm(u.amount)} on ${fdate(u.last_date)}</div>`,
+    `<button class="btn ghost" style="margin-right:auto" onclick="skipDue()" title="It didn't come this time - move on to the next due date">Skip this one</button>
+     <button class="btn" onclick="closeForm()">Cancel</button><button class="btn primary" onclick="savePaid()">Mark ${income ? 'received' : 'paid'}</button>`);
+  setTimeout(() => { const a = $('#pdAmount'); if (a) a.select(); }, 60);
+}
+async function savePaid() {
+  const u = S.due; if (!u) return;
+  const amount = val('pdAmount').trim();
+  if (!(Math.abs(parseFloat(amount.replace(',', '.'))) > 0)) return toast('Enter the amount', 1);
+  try {
+    await api('/api/recurring/pay', { method: 'POST', json: { last_id: u.last_id, amount, date: val('pdDate'), account_id: val('pdAcct') || null } });
+    closeForm(); toast(`${u.description || u.category} marked ${u.amount > 0 ? 'received' : 'paid'}`);
+    await Promise.all([loadBoot(), route()]);
+  } catch (e) { toast(e.message, 1); }
+}
+async function skipDue() {
+  const u = S.due; if (!u) return;
+  try {
+    await api('/api/recurring/skip', { method: 'POST', json: { key: u.key, due: u.next_due } });
+    closeForm(); toast(`Skipped ${fdate(u.next_due)}`); route();
+  } catch (e) { toast(e.message, 1); }
+}
 
 /* ---------------------------------------------------------------- ask AI */
 S.chat = [];

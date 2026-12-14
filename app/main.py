@@ -942,7 +942,34 @@ def monthly():
     )
 
 
+MONTHS_PER = {"Monthly": 1, "Quarterly": 3, "Annual": 12, "Yearly": 12}
+
+
+def add_period(d, freq, n=1):
+    """Next due date: calendar months for monthly/quarterly/annual (31 Jan -> 28 Feb), days otherwise."""
+    m = MONTHS_PER.get(freq)
+    if not m:
+        return d + dt.timedelta(days=round(FREQ_DAYS.get(freq, 30.44) * n))
+    y, mo = divmod(d.month - 1 + m * n, 12)
+    y += d.year
+    mo += 1
+    last = (dt.date(y + (mo == 12), mo % 12 + 1, 1) - dt.timedelta(days=1)).day
+    return dt.date(y, mo, min(d.day, last))
+
+
+def _rec_key(category, description, repeat):
+    return f"{category}|{(description or '').strip().lower()}|{repeat.capitalize()}"
+
+
+def _skips():
+    try:
+        return set(json.loads(db.setting("recurring_skips", "[]")))
+    except Exception:
+        return set()
+
+
 def _recurring():
+    skips = _skips()
     since = (dt.date.today() - dt.timedelta(days=400)).isoformat()
     groups = {}
     for r in tx_nets("t.repeat != '' AND t.date >= ?", (since,)):
@@ -950,7 +977,7 @@ def _recurring():
         g = groups.get(key)
         if not g or r["date"] > g["last_date"]:
             groups[key] = {"category": r["category"], "description": (r["description"] or "").strip(),
-                           "repeat": r["repeat"], "last_date": r["date"], "amount": round(r["net"], 2),
+                           "repeat": r["repeat"], "last_date": r["date"], "amount": round(r["net"], 2), "last_id": r["id"],
                            "count": (g["count"] if g else 0) + 1}
         else:
             g["count"] += 1
@@ -961,8 +988,13 @@ def _recurring():
         known = freq in FREQ_PER_MONTH
         per_month = FREQ_PER_MONTH.get(freq, 0)
         last = dt.date.fromisoformat(g["last_date"])
-        nxt = last + dt.timedelta(days=round(FREQ_DAYS.get(freq, 30.44)))
-        stale = not known or (today - last).days > FREQ_DAYS.get(freq, 30.44) * 2.5
+        nxt = add_period(last, freq)
+        g["key"] = _rec_key(g["category"], g["description"], freq)
+        g["skipped"] = 0
+        while f"{g['key']}|{nxt.isoformat()}" in skips and g["skipped"] < 60:
+            nxt = add_period(nxt, freq)
+            g["skipped"] += 1
+        stale = not known or (today - last).days > FREQ_DAYS.get(freq, 30.44) * 2.5 + FREQ_DAYS.get(freq, 30.44) * g["skipped"]
         items.append({**g, "monthly": round(g["amount"] * per_month, 2), "next_due": nxt.isoformat(),
                       "stale": stale})
     items.sort(key=lambda x: x["monthly"])
@@ -1154,6 +1186,65 @@ if os.environ.get("ACCOUNTS_EMBEDDED") != "1" and os.environ.get("ACCOUNTS_NO_PU
 @require_auth
 def recurring():
     return jsonify(_recurring())
+
+
+@app.post("/api/recurring/pay")
+@require_auth
+def recurring_pay():
+    """Record an upcoming charge as paid: copies the last occurrence with a new date (and optionally amount/account)."""
+    data = request.get_json(silent=True) or {}
+    c = con()
+    src = c.execute("SELECT * FROM transactions WHERE id=?", (int(data.get("last_id") or 0),)).fetchone()
+    if not src:
+        abort(404)
+    try:
+        date = dt.date.fromisoformat(str(data.get("date") or dt.date.today().isoformat())).isoformat()
+    except ValueError:
+        return jsonify(error="That date doesn't look right"), 400
+    ents = [dict(e) for e in c.execute("SELECT account_id, amount FROM entries WHERE tx_id=? ORDER BY id", (src["id"],))]
+    old = sum(e["amount"] for e in ents)
+    if data.get("amount") not in (None, ""):
+        try:
+            new = abs(float(str(data["amount"]).replace(",", ".")))
+        except ValueError:
+            return jsonify(error="That amount doesn't look right"), 400
+        if new <= 0:
+            return jsonify(error="Enter an amount above zero"), 400
+        new = new if old > 0 else -new
+    else:
+        new = old
+    if len(ents) == 1:
+        acct = int(data.get("account_id") or ents[0]["account_id"])
+        if not c.execute("SELECT 1 FROM accounts WHERE id=?", (acct,)).fetchone():
+            return jsonify(error="Unknown account"), 400
+        entries = [(acct, round(new, 2))]
+    else:  # multi-account: scale every leg so the net matches
+        ratio = new / old if abs(old) > 0.005 else 1
+        entries = [(e["account_id"], round(e["amount"] * ratio, 2)) for e in ents]
+    tid = _insert_tx(c, date, src["category_id"], src["description"], src["details"], src["repeat"], entries)
+    c.commit()
+    return jsonify(ok=True, id=tid)
+
+
+@app.post("/api/recurring/skip")
+@require_auth
+def recurring_skip():
+    """Skip one due date (e.g. a bill that didn't come this month); the next one moves on a period."""
+    data = request.get_json(silent=True) or {}
+    key, due = str(data.get("key") or ""), str(data.get("due") or "")
+    if not key or not due:
+        return jsonify(error="Missing item"), 400
+    skips = _skips()
+    cutoff = (dt.date.today() - dt.timedelta(days=800)).isoformat()
+    skips = {k for k in skips if k.rsplit("|", 1)[-1] >= cutoff}
+    item = f"{key}|{due}"
+    if data.get("undo"):
+        skips.discard(item)
+    else:
+        skips.add(item)
+    db.set_setting("recurring_skips", json.dumps(sorted(skips)))
+    con().commit()
+    return jsonify(ok=True)
 
 
 # ---------------------------------------------------------------- import / export

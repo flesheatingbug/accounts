@@ -329,3 +329,10 @@ main { padding-top: 18px; }
 .splitbox { display: grid; gap: 10px; padding: 12px; border: 1px dashed var(--border); border-radius: 12px; background: var(--surface-2); }
 .part-row { display: grid; grid-template-columns: minmax(0, 1fr) 110px auto; gap: 8px; align-items: start; }
 .part-cat { display: grid; gap: 4px; min-width: 0; }
+
+/* upcoming charges: tap to mark paid */
+.due-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 6px; margin: 0 -6px; width: calc(100% + 12px); background: none; border: 0; border-bottom: 1px solid var(--border); color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 8px; }
+.due-row .desc { flex: 1; }
+.due-row .due-pay { font-size: 12px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.due-row:hover { background: var(--surface-2); }
+@media (hover: hover) { .due-row .due-pay { opacity: 0; } .due-row:hover .due-pay, .due-row:focus-visible .due-pay { opacity: 1; } }

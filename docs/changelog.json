@@ -1,5 +1,14 @@
 [
   {
+    "version": "2.7.0",
+    "date": "2026-12-14",
+    "notes": [
+      "Tap a bill under Coming up (or Mark paid on Recurring) to record it as paid. Change the amount, date or account first if it was different this time",
+      "Skip this one: for a bill that didn't come this time, moves it on to the next due date",
+      "Monthly, quarterly and annual bills are now due on the same day of the month instead of every 30 days"
+    ]
+  },
+  {
     "version": "2.6.0",
     "date": "2026-12-13",
     "notes": [
